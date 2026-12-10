@@ -131,7 +131,11 @@ func Start(ctx context.Context, o Options) (*App, error) {
 		if o.SubtitleKey != "" {
 			_ = st.Set(backup.SettingSubtitleKey, o.SubtitleKey)
 		}
-		o.Pairing = false // nothing in the library app opens to the local network
+		// Pairing stays on: the movie app is a phone and holds a full session, so
+		// its logins fail the same ways (a phone can't scan its own QR code, and
+		// Telegram's codes don't always arrive); the PC still has to be able to
+		// log it in. What the app may *do* once logged in is limited by the
+		// library gate and the read-only engine, not by this.
 	}
 	if so := o.Server; so != nil {
 		// Friends' folders are plain files; never ask about code projects.
