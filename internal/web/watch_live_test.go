@@ -79,7 +79,7 @@ func TestLiveVLCWatch(t *testing.T) {
 	}
 	title := titles[0]
 
-	sess, err := startVLC(exe, title.Files[0].Disk, 0)
+	sess, err := startVLC(exe, []string{title.Files[0].Disk}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

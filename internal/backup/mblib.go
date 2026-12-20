@@ -46,6 +46,7 @@ type LibFile struct {
 	Local    bool     `json:"local"`             // downloaded to this phone
 	Watched  bool     `json:"watched,omitempty"` // played to the end (the Watched tab)
 	Disk     string   `json:"disk,omitempty"`    // where the file is on this PC, "" when it isn't
+	Play     string   `json:"play,omitempty"`    // how it plays in the page: direct, transcode or vlc
 	Subs     []LibSub `json:"subs,omitempty"`
 	Pos      int64    `json:"pos,omitempty"` // where playback left off, milliseconds
 	Dur      int64    `json:"dur,omitempty"`
@@ -72,6 +73,7 @@ type LibTitle struct {
 	Newest    int64       `json:"newest"`
 	State     string      `json:"state,omitempty"`     // "watching" or "done" (the Watched tab)
 	LocalSize int64       `json:"localSize,omitempty"` // bytes of it on this PC
+	Also      []string    `json:"also,omitempty"`      // its other folders, when it was filed under two
 }
 
 // MediaStore is a place downloads can be kept.

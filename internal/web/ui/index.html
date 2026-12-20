@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="mb.css">
 <script src="app.js" defer></script>
+<script src="watch.js" defer></script>
 <script src="mb.js" defer></script>
 </head>
 <body>
@@ -174,12 +175,13 @@
     </div>
 
     <div data-panel="watched" hidden>
-      <div class="card">
-        <h2>Watched</h2>
-        <p class="hint">Movies and shows of the library that are on this PC. <b>Watch</b> opens the next unwatched episode (or the film) in VLC, and tgvault follows how far you got. <b>Mark done</b> frees this PC's copy after checking your backup in Telegram still has every file.</p>
-        <ul class="list" id="watchList"></ul>
-        <p class="hint" id="watchEmpty" hidden>Nothing from the library is on this PC yet. Download or sort something in Movies &amp; shows first.</p>
+      <div class="watch-app">
+        <div class="watch-top" id="watchTop"></div>
+        <div id="watchStats"></div>
+        <div id="watchHero"></div>
+        <div id="watchRows"></div>
       </div>
+      <div class="watch-detail" id="watchDetail" hidden></div>
     </div>
     <div data-panel="movies" hidden>
       <div class="card" id="moviesReqCard" hidden>

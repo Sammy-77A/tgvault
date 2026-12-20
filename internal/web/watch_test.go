@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -393,5 +394,288 @@ func TestWatchDoneSeason(t *testing.T) {
 	if code := post(t, s.watchDone, "/api/watch/done",
 		`{"folder":"R/lib/Shows/Futurama (1999)","season":7}`, nil); code != 200 {
 		t.Errorf("marking an unknown season done should still record it: %d", code)
+	}
+}
+
+func TestBingeQueue(t *testing.T) {
+	title := backup.LibTitle{Kind: "show", Seasons: []backup.LibSeason{{
+		Number: 1,
+		Episodes: []backup.LibFile{
+			{Path: "l/E01.mkv", Name: "E01.mkv", Season: 1, Episodes: []int{1}, Disk: "l/E01.mkv"},
+			{Path: "l/E02.mkv", Name: "E02.mkv", Season: 1, Episodes: []int{2}, Disk: "l/E02.mkv", Watched: true},
+			{Path: "l/E03.mkv", Name: "E03.mkv", Season: 1, Episodes: []int{3}, Disk: "l/E03.mkv"},
+			{Path: "l/E04.mkv", Name: "E04.mkv", Season: 1, Episodes: []int{4}}, // not on this PC
+		},
+	}}}
+	q := bingeQueue(title, "l/E01.mkv")
+	if len(q) != 1 || q[0].Name != "E03.mkv" {
+		t.Errorf("queue after E01 should be E03 only (E02 watched, E04 not here): %+v", q)
+	}
+	q = bingeQueue(title, "l/E03.mkv")
+	if len(q) != 0 {
+		t.Errorf("nothing comes after the last episode here: %+v", q)
+	}
+}
+
+// Deleting one episode obeys the hard rule: the backed-up file goes, the
+// unverified one stays, and the answer says why.
+func TestWatchDoneEpisodeDeletesOnlyWhatIsBackedUp(t *testing.T) {
+	s, eng, _, tg, libDir := watchDiskRig(t)
+	// E01 is safely in Telegram; E02's copy is gone there
+	tg.mu.Lock()
+	tg.missing = map[int]bool{4: true}
+	tg.mu.Unlock()
+	var out struct {
+		Task   int64          `json:"task"`
+		Kept   []string       `json:"kept"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done",
+		`{"folder":"R/lib/Shows/Futurama (1999)","episode":"R/lib/Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv"}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	waitWatchTask(t, eng, out.Task)
+	if watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv") {
+		t.Error("the backed-up episode should have been deleted")
+	}
+	if !watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv") {
+		t.Error("this episode was not part of the deletion and must stay")
+	}
+	// the deleted episode is marked watched; the other is untouched
+	ts, _ := eng.WatchTitles()
+	sh := watchFind(ts, "Futurama")
+	if !sh.Seasons[0].Episodes[0].Watched {
+		t.Error("a deleted episode counts as watched")
+	}
+	if sh.Seasons[0].Episodes[1].Watched {
+		t.Error("the kept episode must not be marked watched")
+	}
+}
+
+// Deleting a partly backed-up season deletes only the verified files.
+func TestWatchDoneSeasonPartlyBackedUp(t *testing.T) {
+	s, eng, _, tg, libDir := watchDiskRig(t)
+	tg.mu.Lock()
+	tg.missing = map[int]bool{4: true}
+	tg.mu.Unlock()
+	var out struct {
+		Task   int64          `json:"task"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done",
+		`{"folder":"R/lib/Shows/Futurama (1999)","season":1}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	tv := waitWatchTask(t, eng, out.Task)
+	if watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv") {
+		t.Error("the backed-up episode should have been deleted")
+	}
+	if !watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv") {
+		t.Error("the unverified episode must stay")
+	}
+	if !strings.Contains(strings.Join(tv.Errors, " | "), "S01E02") {
+		t.Errorf("the kept reason should name E02: %v", tv.Errors)
+	}
+}
+
+// Free all frees every done scope that is verified, keeps the rest, and
+// refuses scopes that aren't marked done.
+func TestWatchFreeAll(t *testing.T) {
+	s, eng, _, tg, libDir := watchDiskRig(t)
+	// Up: done and verified. Futurama: season 1 done, E02 unverified.
+	tg.mu.Lock()
+	tg.missing = map[int]bool{4: true}
+	tg.mu.Unlock()
+	if code := post(t, s.watchDone, "/api/watch/done", `{"folder":"R/lib/Movies/Up (2009)"}`, nil); code != 200 {
+		t.Fatal("up")
+	}
+	if code := post(t, s.watchDone, "/api/watch/done",
+		`{"folder":"R/lib/Shows/Futurama (1999)","season":1}`, nil); code != 200 {
+		t.Fatal("futurama")
+	}
+	// a scope that isn't done is refused outright
+	if code := post(t, s.watchFree, "/api/watch/free",
+		`{"paths":["R/lib/Movies/Heat (1995)"]}`, nil); code != 400 {
+		t.Errorf("freeing a not-done scope must be refused: %d", code)
+	}
+	var out struct {
+		Task   int64          `json:"task"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchFree, "/api/watch/free", `{"paths":[
+		"R/lib/Movies/Up (2009)",
+		"R/lib/Shows/Futurama (1999)/Season 01"]}`, &out); code != 200 {
+		t.Fatalf("free: %d", code)
+	}
+	tv := waitWatchTask(t, eng, out.Task)
+	if watchOnDisk(t, libDir, "Movies/Up (2009)/Up (2009).mkv") {
+		t.Error("the done, verified movie should be deleted")
+	}
+	if watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv") {
+		t.Error("the done season's verified episode should be deleted")
+	}
+	if !watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv") {
+		t.Error("the unverified episode must stay even in Free all")
+	}
+	// Heat was never marked done and must be untouched
+	if !watchOnDisk(t, libDir, "Movies/Heat (1995)/Heat (1995).mkv") {
+		t.Error("a scope not included must stay")
+	}
+	_ = tv
+}
+
+func TestWatchSeenAndFixMatchHandlers(t *testing.T) {
+	s, eng, _ := mbRig(t)
+	// seen on one file
+	if code := post(t, s.watchSeen, "/api/watch/seen",
+		`{"path":"Downloads/Telegram Desktop/tgmoviebox/Movies/Up (2009)/Up (2009).mkv","seen":true}`, nil); code != 200 {
+		t.Errorf("seen: %d", code)
+	}
+	// fixmatch remembers the pick (the fake TMDB knows tv 34307)
+	var fm struct {
+		Poster string `json:"poster"`
+	}
+	if code := post(t, s.watchFixMatch, "/api/watch/fixmatch",
+		`{"folder":"Downloads/Telegram Desktop/tgmoviebox/Shows/Shameless","kind":"tv","id":34307}`, &fm); code != 200 {
+		t.Errorf("fixmatch: %d", code)
+	}
+	if fm.Poster != "/sh.jpg" {
+		t.Errorf("poster %q", fm.Poster)
+	}
+	// and a later list carries the remembered match
+	var out struct {
+		Titles []backup.LibTitle `json:"titles"`
+	}
+	if code := get(t, s.watchList, "/api/watch/list", &out); code != 200 {
+		t.Fatal("list")
+	}
+	sh := watchFind(out.Titles, "Shameless")
+	if sh == nil || sh.Folder != "Downloads/Telegram Desktop/tgmoviebox/Shows/Shameless" {
+		t.Fatalf("shameless: %+v", sh)
+	}
+	_ = eng
+}
+
+// mp4Sample builds a tiny MP4 with the given codec fourccs, like the media
+// package's test does, so play-mode selection has something real to probe.
+func mp4Sample(t *testing.T, dir, name string, codecs ...string) string {
+	t.Helper()
+	be := func(v uint32) []byte { b := make([]byte, 4); binary.BigEndian.PutUint32(b, v); return b }
+	stsd := []byte{0, 0, 0, 0}
+	stsd = append(stsd, be(uint32(len(codecs)))...)
+	for _, c := range codecs {
+		stsd = append(stsd, be(8)...)
+		stsd = append(stsd, c...)
+	}
+	stsdBox := box2("stsd", stsd)
+	stbl := box2("stbl", stsdBox)
+	minf := box2("minf", stbl)
+	mdia := box2("mdia", minf)
+	trak := box2("trak", mdia)
+	moov := box2("moov", trak)
+	ftyp := box2("ftyp", []byte("isom"))
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, append(ftyp, moov...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func box2(typ string, body []byte) []byte {
+	b := make([]byte, 8+len(body))
+	binary.BigEndian.PutUint32(b[:4], uint32(8+len(body)))
+	copy(b[4:8], typ)
+	copy(b[8:], body)
+	return b
+}
+
+func TestCodecMode(t *testing.T) {
+	cases := []struct{ v, a, want string }{
+		{"H.264", "AAC", "direct"},
+		{"H.264", "", "direct"},
+		{"H.264", "AC-3", "transcode"}, // audio only needs converting
+		{"H.264", "DTS", "transcode"},  // ditto
+		{"HEVC", "AAC", "transcode"},   // the video needs converting
+		{"", "", "vlc"},                // unknown container
+	}
+	for _, c := range cases {
+		if got := codecMode(c.v, c.a); got != c.want {
+			t.Errorf("codecMode(%q,%q) = %q, want %q", c.v, c.a, got, c.want)
+		}
+	}
+}
+
+func TestPlayModeNeedsFFmpeg(t *testing.T) {
+	s, _, _ := mbRig(t)
+	// no ffmpeg in the rig: everything plays in VLC
+	if got := s.playMode("l/whatever.mkv"); got != "vlc" {
+		t.Errorf("playMode without ffmpeg = %q", got)
+	}
+	// with ffmpeg, a text file is an unknown container: VLC
+	s.ffmpegOverride = "ffmpeg"
+	if got := s.playMode("l/whatever.mkv"); got != "vlc" {
+		t.Errorf("playMode of an unknown container = %q", got)
+	}
+	// a real H.264+AAC mp4 plays directly
+	disk := mp4Sample(t, t.TempDir(), "film.mp4", "avc1.640028", "mp4a.40.2")
+	if got := s.playMode(disk); got != "direct" {
+		t.Errorf("playMode of H.264+AAC = %q, want direct", got)
+	}
+	// HEVC goes through the transcoder, and the codecs are remembered
+	hevc := mp4Sample(t, t.TempDir(), "film2.mp4", "hvc1.1.6.L93.B0", "mp4a.40.2")
+	if got := s.playMode(hevc); got != "transcode" {
+		t.Errorf("playMode of HEVC = %q, want transcode", got)
+	}
+	if got := s.playMode(hevc); got != "transcode" {
+		t.Errorf("the remembered codecs should give the same answer, got %q", got)
+	}
+}
+
+func TestWatchPlayURLAndStream(t *testing.T) {
+	s, _, st, _, _ := watchDiskRig(t)
+	s.ffmpegOverride = "ffmpeg"
+	// the rig's files are text: VLC only, so playurl is refused
+	if code := post(t, s.watchPlayURL, "/api/watch/playurl",
+		`{"path":"R/lib/Movies/Up (2009)/Up (2009).mkv"}`, nil); code != 400 {
+		t.Errorf("playurl for an unprovable file: %d", code)
+	}
+	// replace Up's file with a real H.264 mp4 and re-probe (the stamp changes)
+	up := filepath.Join(filepath.Dir(st.Get("x")), "nul")
+	_ = up
+	libDir := ""
+	// find the library dir through the item
+	it, err := st.ItemByPath("R/lib/Movies/Up (2009)/Up (2009).mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := st.Root(it.RootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libDir = root.Path
+	disk := filepath.Join(libDir, "Movies", "Up (2009)", "Up (2009).mkv")
+	body := mp4Sample(t, filepath.Dir(disk), "Up (2009).mkv", "avc1.640028", "mp4a.40.2")
+	os.Rename(body, disk)
+	var out struct {
+		URL      string `json:"url"`
+		Mode     string `json:"mode"`
+		Duration int64  `json:"duration"`
+	}
+	if code := post(t, s.watchPlayURL, "/api/watch/playurl",
+		`{"path":"R/lib/Movies/Up (2009)/Up (2009).mkv"}`, &out); code != 200 {
+		t.Fatalf("playurl: %d", code)
+	}
+	if out.Mode != "direct" || !strings.HasPrefix(out.URL, "/play/") {
+		t.Errorf("direct answer: %+v", out)
+	}
+	// progress through the page is remembered and marks watched at the end
+	if code := post(t, s.watchProgress, "/api/watch/progress",
+		`{"path":"R/lib/Movies/Up (2009)/Up (2009).mkv","pos":59000,"dur":60000}`, nil); code != 200 {
+		t.Errorf("progress: %d", code)
+	}
+	ts, _ := s.eng.WatchTitles()
+	up2 := watchFind(ts, "Up")
+	if up2 == nil || !up2.Files[0].Watched {
+		t.Error("progress at the end should mark the file watched")
 	}
 }

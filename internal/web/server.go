@@ -64,6 +64,7 @@ type Server struct {
 	phone   *Phone         // set when running on a phone
 	shares  shareDirs      // folders for files being shared or opened (phone)
 	plays   playKeys       // links handed to video players
+	ffmpegOverride string  // tests: the ffmpeg to use instead of the found one
 	library string         // set in the library app: the only folder it shows
 	mb      mbState        // the movie app's bookkeeping
 	lists   listKeys       // playlists handed to the native player
@@ -244,9 +245,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/mb/subs/key", s.mbSubsKey)
 
 	s.mux.HandleFunc("GET /api/watch/list", s.watchList)
+	s.mux.HandleFunc("GET /api/watch/title", s.watchTitle)
 	s.mux.HandleFunc("POST /api/watch/open", s.watchOpen)
 	s.mux.HandleFunc("POST /api/watch/done", s.watchDone)
+	s.mux.HandleFunc("POST /api/watch/free", s.watchFree)
+	s.mux.HandleFunc("POST /api/watch/seen", s.watchSeen)
+	s.mux.HandleFunc("POST /api/watch/fixmatch", s.watchFixMatch)
 	s.mux.HandleFunc("POST /api/watch/forget", s.watchForget)
+	s.mux.HandleFunc("POST /api/watch/playurl", s.watchPlayURL)
+	s.mux.HandleFunc("GET /api/watch/stream", s.watchStream)
+	s.mux.HandleFunc("POST /api/watch/progress", s.watchProgress)
+	s.mux.HandleFunc("POST /api/watch/ffmpeg", s.watchFFmpeg)
 	s.mux.HandleFunc("GET /sub/", s.sub)
 	s.mux.HandleFunc("GET /api/media", s.media)
 	s.mux.HandleFunc("POST /api/media/key", s.mediaKey)

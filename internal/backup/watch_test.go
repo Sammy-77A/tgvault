@@ -211,3 +211,136 @@ func TestWatchMarkSeasonDone(t *testing.T) {
 		t.Error("a negative season must be refused")
 	}
 }
+
+func TestWatchTitlesMergeSameNameAcrossFolders(t *testing.T) {
+	e, st, _, root, dir := moveRig(t)
+	st.Set(SettingMediaRoot, "R/tgmoviebox")
+	lib := filepath.Join(dir, "tgmoviebox")
+	// the same show filed under two folders: with and without a year
+	write(t, filepath.Join(lib, "Shows", "Archer (2009)", "Season 05", "Archer - S05E07.mkv"), "a")
+	write(t, filepath.Join(lib, "Shows", "Archer", "Season 01", "Archer - S01E01.mkv"), "b")
+	syncAll(t, e, st, root)
+	ts, err := e.WatchTitles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archers []LibTitle
+	for _, tl := range ts {
+		if tl.Title == "Archer" {
+			archers = append(archers, tl)
+		}
+	}
+	if len(archers) != 1 {
+		t.Fatalf("Archer should be one card, got %d: %+v", len(archers), archers)
+	}
+	a := archers[0]
+	if a.Year != 2009 {
+		t.Errorf("year %d, want 2009", a.Year)
+	}
+	if len(a.Seasons) != 2 {
+		t.Errorf("seasons from both folders should merge: %+v", a.Seasons)
+	}
+	if a.LocalSize != a.Size {
+		t.Errorf("local %d, size %d", a.LocalSize, a.Size)
+	}
+	if len(a.Also) != 1 {
+		t.Errorf("the second folder should be in Also: %+v", a.Also)
+	}
+	if a.WatchFolders()[0] != a.Folder || len(a.WatchFolders()) != 2 {
+		t.Errorf("folders: %+v", a.WatchFolders())
+	}
+}
+
+func TestWatchStateMigratesToTheSharedKey(t *testing.T) {
+	e, st, _, root, dir := moveRig(t)
+	st.Set(SettingMediaRoot, "R/tgmoviebox")
+	lib := filepath.Join(dir, "tgmoviebox")
+	write(t, filepath.Join(lib, "Shows", "Archer (2009)", "Season 05", "Archer - S05E07.mkv"), "a")
+	write(t, filepath.Join(lib, "Shows", "Archer", "Season 01", "Archer - S01E01.mkv"), "b")
+	syncAll(t, e, st, root)
+	// the old folder-keyed state the first version wrote
+	if err := st.Set(watchStatePrefix+"R/tgmoviebox/Shows/Archer (2009)", "watching"); err != nil {
+		t.Fatal(err)
+	}
+	ts, _ := e.WatchTitles()
+	if ts[0].State != "watching" {
+		t.Fatalf("state %q", ts[0].State)
+	}
+	// migrated: the shared key holds it, the folder key is gone
+	if st.Get(watchStateKey("show", "archer")) != "watching" {
+		t.Error("the shared key should hold the state")
+	}
+	if st.Get(watchStatePrefix+"R/tgmoviebox/Shows/Archer (2009)") != "" {
+		t.Error("the folder key should be gone")
+	}
+	// and the merged card's state is one state, however it was written
+	if err := e.WatchProgress("R/tgmoviebox/Shows/Archer/Season 01/Archer - S01E01.mkv", 100, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if st.Get(watchStateKey("show", "archer")) != "watching" {
+		t.Error("progress through either folder sets the shared state")
+	}
+}
+
+func TestWatchSetSeenByHand(t *testing.T) {
+	e, _ := watchRig(t)
+	p := e.MediaRoot() + "/Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv"
+	if err := e.WatchSetSeen(p, true); err != nil {
+		t.Fatal(err)
+	}
+	ts, _ := e.WatchTitles()
+	if !findTitle(ts, "Futurama").Seasons[0].Episodes[0].Watched {
+		t.Error("should be watched")
+	}
+	if err := e.WatchSetSeasonSeen(e.MediaRoot()+"/Shows/Futurama (1999)", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	ts, _ = e.WatchTitles()
+	for _, f := range findTitle(ts, "Futurama").Seasons[0].Episodes {
+		if !f.Watched {
+			t.Errorf("%s should be watched", f.Name)
+		}
+	}
+	// unwatching clears the flag and the resume point
+	if err := e.WatchProgress(p, 40_000, 60_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.WatchSetSeasonSeen(e.MediaRoot()+"/Shows/Futurama (1999)", 1, false); err != nil {
+		t.Fatal(err)
+	}
+	ts, _ = e.WatchTitles()
+	for _, f := range findTitle(ts, "Futurama").Seasons[0].Episodes {
+		if f.Watched || f.Pos != 0 {
+			t.Errorf("%s should be fully unwatched: %+v", f.Name, f)
+		}
+	}
+}
+
+func TestWatchedMinutes(t *testing.T) {
+	e, _ := watchRig(t)
+	p := e.MediaRoot() + "/Movies/Up (2009)/Up (2009).mkv"
+	// forward progress adds up: 1000 + 2000 = 3000 ms this month
+	if err := e.WatchProgress(p, 1000, 60_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.WatchProgress(p, 3000, 60_000); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.WatchedMinutes(); got != 3000 {
+		t.Errorf("watched %d ms, want 3000", got)
+	}
+	// seeking back credits nothing
+	if err := e.WatchProgress(p, 500, 60_000); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.WatchedMinutes(); got != 3000 {
+		t.Errorf("a seek backwards must not add: %d", got)
+	}
+	// finishing from where the seek left it (500) credits the rest
+	if err := e.WatchProgress(p, 59_000, 60_000); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.WatchedMinutes(); got != 61_500 {
+		t.Errorf("finishing adds the remainder: %d, want 61500", got)
+	}
+}
