@@ -1,0 +1,397 @@
+package web
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Sammy-77A/tgvault/internal/backup"
+	"github.com/Sammy-77A/tgvault/internal/store"
+)
+
+// vlcFake is a status.json that plays one file then stops (as VLC does when a
+// file ends: time and position go back to 0).
+type vlcFake struct {
+	mu      sync.Mutex
+	status  vlcStatus
+	changed chan struct{} // closed and replaced when status changes
+}
+
+func TestFollowVLCSavesProgressOfThePlayingFile(t *testing.T) {
+	meta := func(name string) map[string]map[string]string {
+		return map[string]map[string]string{"meta": {"filename": name}}
+	}
+	f := &vlcFake{status: vlcStatus{State: "playing", Time: 30, Length: 60,
+		Information: &struct {
+			Category map[string]map[string]string `json:"category"`
+		}{Category: meta("Futurama - S01E01.mkv")}}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if r.URL.Path != "/requests/status.json" || !ok || user != "" || pass != "pw" {
+			http.Error(w, "bad", http.StatusUnauthorized)
+			return
+		}
+		f.mu.Lock()
+		st := f.status
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if st.Information == nil {
+			// like a real VLC with nothing open: no information section at all
+			fmt.Fprintf(w, `{"state":%q,"time":%d,"length":%d}`, st.State, st.Time, st.Length)
+			return
+		}
+		fmt.Fprintf(w, `{"state":%q,"time":%d,"length":%d,"information":{"category":%s}}`,
+			st.State, st.Time, st.Length, marshalCat(t, st))
+	}))
+	defer srv.Close()
+
+	tracks := []vlcTrack{{name: "futurama - s01e01.mkv", cloud: "R/tgmoviebox/Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv"}}
+	var saved []string
+	done := make(chan struct{})
+	go followVLC(srv.Client(), srv.URL+"/requests/status.json", "pw", tracks,
+		func(cloud string, pos, dur int64) {
+			saved = append(saved, fmt.Sprintf("%s %d/%d", cloud, pos, dur))
+		}, done, 10*time.Millisecond)
+	time.Sleep(80 * time.Millisecond)
+
+	// the film ends: VLC reports stopped at 0 — the poller must not save that
+	f.mu.Lock()
+	f.status = vlcStatus{State: "stopped", Time: 0, Length: 0}
+	f.mu.Unlock()
+	time.Sleep(40 * time.Millisecond)
+	close(done)
+
+	if len(saved) == 0 {
+		t.Fatal("nothing was saved")
+	}
+	want := "R/tgmoviebox/Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv 30000/60000"
+	for _, s := range saved {
+		if s != want {
+			t.Errorf("saved %q, want %q", s, want)
+		}
+	}
+}
+
+func TestFollowVLCIgnoresUntrackedFilesAndMissingLength(t *testing.T) {
+	// a file VLC reports that isn't one of the title's, and a length of 0
+	status := `{"state":"playing","time":5,"length":0,"information":{"category":{"meta":{"filename":"other.mkv"}}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, status)
+	}))
+	defer srv.Close()
+
+	tracks := []vlcTrack{{name: "film.mkv", cloud: "R/tgmoviebox/Movies/Up (2009)/Up (2009).mkv"}}
+	var saved int
+	done := make(chan struct{})
+	go followVLC(srv.Client(), srv.URL+"/requests/status.json", "pw", tracks,
+		func(string, int64, int64) { saved++ }, done, 5*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	close(done)
+	if saved != 0 {
+		t.Errorf("saved %d times for a file that isn't tracked", saved)
+	}
+}
+
+func TestTracksOfCoversMoviesAndEpisodes(t *testing.T) {
+	title := backup.LibTitle{
+		Kind:   "show",
+		Title:  "Futurama",
+		Folder: "R/tgmoviebox/Shows/Futurama (1999)",
+		Seasons: []backup.LibSeason{{
+			Number: 1,
+			Episodes: []backup.LibFile{
+				{Path: "R/tgmoviebox/Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv"},
+				{Path: "R/tgmoviebox/Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv"},
+			},
+		}},
+	}
+	got := tracksOf(title)
+	if len(got) != 2 || got[0].name != "futurama - s01e01.mkv" || got[1].cloud == "" {
+		t.Errorf("tracks: %+v", got)
+	}
+}
+
+func marshalCat(t *testing.T, st vlcStatus) string {
+	t.Helper()
+	b, err := json.Marshal(st.Information.Category)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func watchFind(ts []backup.LibTitle, title string) *backup.LibTitle {
+	for i := range ts {
+		if ts[i].Title == title {
+			return &ts[i]
+		}
+	}
+	return nil
+}
+
+// watchDiskRig is a library with real files on disk and real backups: an item
+// and a version with the file's true SHA-256, and a Telegram (the mailTG
+// fake) whose Exists answers match those versions. Titles:
+//
+//	Movies/Up (2009)/Up (2009).mkv      msg 1
+//	Movies/Heat (1995)/Heat (1995).mkv  msg 2
+//	Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv  msg 3
+//	Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv  msg 4
+//
+// Set tg.missing to pretend a message is gone from Telegram.
+func watchDiskRig(t *testing.T) (*Server, *backup.Engine, *store.Store, *mailTG, string) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	tg := &mailTG{}
+	eng := backup.NewWith(st, tg, dir)
+	root, err := st.AddRoot(filepath.Join(dir, "lib"), "R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Set(backup.SettingMediaRoot, "R/lib"); err != nil {
+		t.Fatal(err)
+	}
+	libDir := filepath.Join(dir, "lib")
+	files := map[int]string{
+		1: "Movies/Up (2009)/Up (2009).mkv",
+		2: "Movies/Heat (1995)/Heat (1995).mkv",
+		3: "Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv",
+		4: "Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv",
+	}
+	for id, rel := range files {
+		p := filepath.Join(libDir, filepath.FromSlash(rel))
+		body := fmt.Sprintf("content of %s", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(body))
+		cloud := "R/lib/" + rel
+		if err := st.UpsertSeen(store.Item{CloudPath: cloud, RootID: root.ID, Rel: rel,
+			Kind: store.KindFile, Size: int64(len(body)), Mtime: time.Now().Unix(),
+			State: store.StateSynced}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AddVersion(store.Version{MsgID: id, CloudPath: cloud, Kind: store.KindFile,
+			Size: int64(len(body)), Hash: hex.EncodeToString(sum[:]), UploadedAt: time.Now().Unix()}); err != nil {
+			t.Fatal(err)
+		}
+		tg.mu.Lock()
+		if tg.sizes == nil {
+			tg.sizes = map[int]int64{}
+		}
+		tg.sizes[id] = int64(len(body))
+		tg.mu.Unlock()
+	}
+	s := &Server{st: st, eng: eng, addr: "127.0.0.1:1"}
+	return s, eng, st, tg, libDir
+}
+
+// waitWatchTask waits until a freeing task finishes and returns its view.
+func waitWatchTask(t *testing.T, eng *backup.Engine, id int64) *backup.TaskView {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		for i, tv := range eng.Status().Tasks {
+			if tv.ID == id {
+				if tv.Finished {
+					return &eng.Status().Tasks[i]
+				}
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the freeing task never finished")
+	return nil
+}
+
+func watchOnDisk(t *testing.T, libDir, rel string) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(libDir, filepath.FromSlash(rel)))
+	return err == nil
+}
+
+// The hard rule: a file is deleted only when its verified Telegram copy
+// exists. Fully backed up -> deleted; not synced yet -> kept; missing in
+// Telegram -> kept; partly backed up -> only the backed-up files go.
+func TestWatchDoneDeletesOnlyWhatIsBackedUp(t *testing.T) {
+	s, eng, _, _, libDir := watchDiskRig(t)
+
+	// fully backed up: the file goes, the space is freed, the title is done
+	var out struct {
+		Task   int64          `json:"task"`
+		Note   string         `json:"note"`
+		Free   map[string]any `json:"free"`
+		Kept   []string       `json:"kept"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done", `{"folder":"R/lib/Movies/Up (2009)"}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	tv := waitWatchTask(t, eng, out.Task)
+	if watchOnDisk(t, libDir, "Movies/Up (2009)/Up (2009).mkv") {
+		t.Error("a backed-up file was kept")
+	}
+	if len(tv.Errors) != 0 {
+		t.Errorf("nothing should be kept here: %v", tv.Errors)
+	}
+	ts, _ := eng.WatchTitles()
+	if got := watchFind(ts, "Up").State; got != "done" {
+		t.Errorf("state %q, want done", got)
+	}
+}
+
+func TestWatchDoneKeepsWhatIsNotSyncedYet(t *testing.T) {
+	s, eng, st, _, libDir := watchDiskRig(t)
+	// Heat was edited after its backup: the file changed on disk and the
+	// next scan will file it as pending
+	heatPath := filepath.Join(libDir, "Movies", "Heat (1995)", "Heat (1995).mkv")
+	if err := os.WriteFile(heatPath, []byte("content of Movies/Heat (1995)/Heat (1995).mkv edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it, err := st.ItemByPath("R/lib/Movies/Heat (1995)/Heat (1995).mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.Size++ // the edit changed the size; Mtime too
+	it.Mtime = time.Now().Add(time.Minute).Unix()
+	it.State = store.StatePending
+	if err := st.UpsertSeen(it); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Task   int64          `json:"task"`
+		Note   string         `json:"note"`
+		Kept   []string       `json:"kept"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done", `{"folder":"R/lib/Movies/Heat (1995)"}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	if !watchOnDisk(t, libDir, "Movies/Heat (1995)/Heat (1995).mkv") {
+		t.Error("a file that isn't backed up was deleted")
+	}
+	if len(out.Kept) == 0 {
+		t.Errorf("the answer must say why the file was kept: %+v", out)
+	} else if !strings.Contains(out.Kept[0], "not backed up yet") {
+		t.Errorf("reason should say it isn't backed up: %q", out.Kept[0])
+	}
+	// still recorded as watched
+	ts, _ := eng.WatchTitles()
+	if got := watchFind(ts, "Heat").State; got != "done" {
+		t.Errorf("state %q, want done even though nothing was deleted", got)
+	}
+}
+
+func TestWatchDoneKeepsWhatIsMissingInTelegram(t *testing.T) {
+	s, eng, _, tg, libDir := watchDiskRig(t)
+	// Up's copy vanished inside Telegram after the backup
+	tg.mu.Lock()
+	tg.missing = map[int]bool{1: true}
+	tg.mu.Unlock()
+	var out struct {
+		Task   int64          `json:"task"`
+		Kept   []string       `json:"kept"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done", `{"folder":"R/lib/Movies/Up (2009)"}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	if out.Task == 0 {
+		t.Fatal("no freeing task was started")
+	}
+	tv := waitWatchTask(t, eng, out.Task)
+	if !watchOnDisk(t, libDir, "Movies/Up (2009)/Up (2009).mkv") {
+		t.Error("a file whose Telegram copy is gone was deleted")
+	}
+	found := false
+	for _, e := range tv.Errors {
+		if strings.Contains(e, "missing in Telegram") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the task must say why the file was kept: %v", tv.Errors)
+	}
+	// the handler waited for the task, so the answer says it too
+	res, ok := out.Result["kept"].([]any)
+	if !ok || len(res) == 0 {
+		t.Errorf("the answer must list the kept file: %+v", out.Result)
+	}
+}
+
+func TestWatchDonePartlyBackedUpDeletesOnlyTheBackedUp(t *testing.T) {
+	s, eng, _, tg, libDir := watchDiskRig(t)
+	// E01 is safely in Telegram; E02's copy is gone there
+	tg.mu.Lock()
+	tg.missing = map[int]bool{4: true}
+	tg.mu.Unlock()
+	var out struct {
+		Task   int64          `json:"task"`
+		Kept   []string       `json:"kept"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done", `{"folder":"R/lib/Shows/Futurama (1999)"}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	tv := waitWatchTask(t, eng, out.Task)
+	if watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv") {
+		t.Error("the backed-up episode should have been deleted")
+	}
+	if !watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv") {
+		t.Error("the episode that isn't backed up must stay")
+	}
+	kept := strings.Join(tv.Errors, " | ")
+	if !strings.Contains(kept, "S01E02") || !strings.Contains(kept, "missing in Telegram") {
+		t.Errorf("the kept reason should name E02 and the reason: %v", tv.Errors)
+	}
+	_ = out
+}
+
+func TestWatchDoneSeason(t *testing.T) {
+	s, eng, _, _, libDir := watchDiskRig(t)
+	var out struct {
+		Task   int64          `json:"task"`
+		Kept   []string       `json:"kept"`
+		Result map[string]any `json:"result"`
+	}
+	if code := post(t, s.watchDone, "/api/watch/done",
+		`{"folder":"R/lib/Shows/Futurama (1999)","season":1}`, &out); code != 200 {
+		t.Fatalf("done: %d", code)
+	}
+	waitWatchTask(t, eng, out.Task)
+	if watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E01.mkv") ||
+		watchOnDisk(t, libDir, "Shows/Futurama (1999)/Season 01/Futurama - S01E02.mkv") {
+		t.Error("the season's episodes should be deleted")
+	}
+	ts, _ := eng.WatchTitles()
+	sh := watchFind(ts, "Futurama")
+	if sh.State != "watching" {
+		t.Errorf("only the season was marked done; show state is %q", sh.State)
+	}
+	if len(sh.Seasons) != 1 || sh.Seasons[0].State != "done" {
+		t.Errorf("season state: %+v", sh.Seasons)
+	}
+	// a season that doesn't exist is refused
+	if code := post(t, s.watchDone, "/api/watch/done",
+		`{"folder":"R/lib/Shows/Futurama (1999)","season":7}`, nil); code != 200 {
+		t.Errorf("marking an unknown season done should still record it: %d", code)
+	}
+}

@@ -2052,6 +2052,121 @@ async function loadMovies() {
 
 function ago(unix) { return when(unix); }
 
+// ---------- Watched tab ----------
+
+let watchTimer;
+
+function loadWatched() {
+  clearTimeout(watchTimer);
+  return api("/api/watch/list").then((w) => {
+    renderWatched(w);
+    // a VLC that is playing changes the numbers; and pending means TMDB
+    // lookups are still coming in. Ask again a little later.
+    if (w.titles.some((t) => t.state === "watching") || w.pending) {
+      watchTimer = setTimeout(() => { if (tab === "watched") loadWatched(); }, 10_000);
+    }
+  }).catch((e) => toast(e.message));
+}
+
+function watchLine(t) {
+  const parts = [];
+  const eps = [];
+  for (const sn of t.seasons || []) for (const f of sn.episodes || []) eps.push(f);
+  const vids = t.files && t.files.length ? t.files : eps;
+  const here = vids.filter((f) => f.disk);
+  const seen = vids.filter((f) => f.watched);
+  for (const sn of t.seasons || []) if (sn.state === "done") parts.push(`Season ${sn.number} done`);
+  if (t.kind === "show") parts.push(`${seen.length}/${vids.length} episodes watched`);
+  else if (vids.length) parts.push(seen.length === vids.length ? "watched" : seen.length ? "watched once" : "");
+  const resumable = here.find((f) => !f.watched && f.pos > 5000 && f.dur);
+  if (resumable) {
+    const pct = Math.min(100, Math.round((resumable.pos / resumable.dur) * 100));
+    parts.push(`${resumable.name.replace(/\.[^.]+$/, "")} · ${pct}%`);
+  }
+  if (here.length) parts.push(`${bytes(here.reduce((n, f) => n + f.size, 0))} on this PC`);
+  else parts.push("not on this PC");
+  return parts.filter(Boolean).join(" · ");
+}
+
+function watchRow(t, vlc) {
+  const state = t.state === "done" ? el("span", { class: "watch-state done" }, "done")
+    : t.state === "watching" ? el("span", { class: "watch-state" }, "watching") : null;
+  const poster = t.poster ? el("img", { class: "watch-poster", loading: "lazy", alt: "",
+    src: `/api/mb/img?p=${encodeURIComponent(t.poster)}&s=w92` }) : el("span", { class: "watch-poster empty" });
+  return el("li", { class: "watch-row" },
+    poster,
+    el("div", { class: "watch-main" },
+      el("div", { class: "watch-name" }, `${t.title}${t.year ? ` (${t.year})` : ""} `, state),
+      el("div", { class: "hint" }, watchLine(t))),
+    el("div", { class: "watch-actions" },
+      el("button", {
+        type: "button", class: "primary small", disabled: !vlc || !t.localSize,
+        onclick: () => api("/api/watch/open", { folder: t.folder })
+          .then((r) => { toast(`Opening VLC: ${r.name}`); setTimeout(loadWatched, 3000); })
+          .catch((e) => toast(e.message)),
+      }, "Watch"),
+      el("button", {
+        type: "button", class: "small", disabled: !t.localSize,
+        onclick: () => watchDone(t).catch((e) => toast(e.message)),
+      }, "Mark done"),
+      t.state ? el("button", {
+        type: "button", class: "small",
+        onclick: () => api("/api/watch/forget", { folder: t.folder }).then(loadWatched).catch((e) => toast(e.message)),
+      }, "Forget") : null));
+}
+
+async function watchDone(t) {
+  // which scope: a show offers its seasons that are here, and the whole show
+  const seasons = (t.seasons || []).filter((sn) => (sn.episodes || []).some((f) => f.disk) && sn.state !== "done")
+    .map((sn) => ({ n: sn.number,
+      here: sn.episodes.filter((f) => f.disk).length, eps: sn.episodes.length }));
+  let season = 0;
+  let scope = "the file";
+  if (t.kind === "show" && seasons.length) {
+    const buttons = [{ label: "Keep watching", value: null }];
+    for (const s of seasons) buttons.push({ label: `Season ${s.n} (${s.here} of ${s.eps} episodes here)`, value: s.n, danger: true });
+    buttons.push({ label: "The whole show", value: -1, primary: true, danger: true });
+    season = await dialog({
+      title: `Mark ${t.title} done?`,
+      body: el("p", {}, "Only what is safely backed up in Telegram is deleted from this PC; anything else is kept and the tab says why. Your backup keeps everything, and you can restore it any time."),
+      buttons,
+    });
+    if (season === null) return;
+    scope = season === -1 ? "the whole show" : `Season ${season}`;
+  } else {
+    const go = await dialog({
+      title: `Mark ${t.title} done?`,
+      body: el("p", {}, "This deletes what is safely backed up in Telegram from this PC (", el("b", {}, bytes(t.localSize)), ") — anything not backed up is kept and the tab says why. Your backup keeps everything, and you can restore it any time."),
+      buttons: [{ label: "Keep it", value: null }, { label: "Mark done and free the space", value: true, primary: true, danger: true }],
+    });
+    if (!go) return;
+  }
+  const r = await api("/api/watch/done", { folder: t.folder, season: season > 0 ? season : 0 });
+  const freed = r.result && r.result.notes && r.result.notes.length ? r.result.notes.join(" ") : null;
+  const kept = (r.result && r.result.kept && r.result.kept.length ? r.result.kept : null)
+    || (r.kept && r.kept.length ? r.kept : null);
+  if (r.note) { toast(r.note); loadWatched(); return; }
+  dialog({
+    title: `Marked done: ${scope === "the file" ? t.title : scope}`,
+    body: el("div", {},
+      freed ? el("p", {}, freed, " — see Activity for progress.") : el("p", {}, "Marked done; the space is being freed — see Activity."),
+      kept ? [el("p", {}, "Kept, because it isn't safely backed up yet:"),
+        el("ul", { class: "list" }, kept.map((k) => el("li", { class: "hint" }, k)))] : null),
+    buttons: [{ label: "OK", value: true, primary: true }],
+  });
+  loadWatched();
+}
+
+function renderWatched(w) {
+  const ts = (w.titles || []).slice().sort((a, b) => {
+    const rank = (t) => (t.state === "watching" ? 0 : t.state === "done" ? 2 : 1);
+    return rank(a) - rank(b) || a.title.localeCompare(b.title);
+  });
+  const rows = ts.map((t) => watchRow(t, w.vlc));
+  replace($("watchList"), rows);
+  $("watchEmpty").hidden = rows.length > 0;
+}
+
 function renderRequests(all) {
   const open = all.filter((r) => r.state === "requested");
   const done = all.filter((r) => r.state !== "requested" && r.title).slice(0, 8);
@@ -2158,6 +2273,7 @@ function showTab(name) {
   if (name === "activity") loadActivity();
   if (name === "space") loadSpace();
   if (name === "movies") loadMovies();
+  if (name === "watched") loadWatched();
 }
 
 document.addEventListener("DOMContentLoaded", () => {

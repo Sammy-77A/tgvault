@@ -379,3 +379,13 @@ body.viewing > .jump.page { display: none; }
 .log-row.sorted .log-k, .log-row.request .log-k { color: var(--ok); }
 .log-t { color: var(--muted); flex: none; width: 5.5rem; }
 .log-d { word-break: break-word; }
+
+/* Watched tab */
+.watch-row { display: flex; gap: .8rem; align-items: center; padding: .6rem 0; border-top: 1px solid var(--line); }
+.watch-row:first-child { border-top: 0; }
+.watch-poster { width: 46px; height: 69px; border-radius: 6px; object-fit: cover; background: var(--line); flex: none; }
+.watch-main { flex: 1; min-width: 0; }
+.watch-name { font-weight: 600; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.watch-state { font-size: .75rem; font-weight: 600; padding: .1rem .5rem; border-radius: 999px; background: var(--line); }
+.watch-state.done { color: var(--ok); }
+.watch-actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }

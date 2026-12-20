@@ -99,6 +99,7 @@
       <button data-tab="overview" data-short="Home" class="active">Overview</button>
       <button data-tab="cloud" data-short="Files">Cloud files</button>
       <button data-tab="movies" data-short="Movies">Movies &amp; shows</button>
+      <button data-tab="watched" data-short="Watched">Watched</button>
       <button data-tab="space" data-short="Space">Free up space</button>
       <button data-tab="activity" data-short="Activity">Activity <span class="badge" id="activityBadge" hidden></span></button>
       <button data-tab="settings" data-short="Settings">Settings</button>
@@ -172,6 +173,14 @@
       </div>
     </div>
 
+    <div data-panel="watched" hidden>
+      <div class="card">
+        <h2>Watched</h2>
+        <p class="hint">Movies and shows of the library that are on this PC. <b>Watch</b> opens the next unwatched episode (or the film) in VLC, and tgvault follows how far you got. <b>Mark done</b> frees this PC's copy after checking your backup in Telegram still has every file.</p>
+        <ul class="list" id="watchList"></ul>
+        <p class="hint" id="watchEmpty" hidden>Nothing from the library is on this PC yet. Download or sort something in Movies &amp; shows first.</p>
+      </div>
+    </div>
     <div data-panel="movies" hidden>
       <div class="card" id="moviesReqCard" hidden>
         <h2>Requests</h2>

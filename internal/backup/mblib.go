@@ -43,7 +43,9 @@ type LibFile struct {
 	Size     int64    `json:"size"`
 	Season   int      `json:"season,omitempty"`
 	Episodes []int    `json:"episodes,omitempty"`
-	Local    bool     `json:"local"` // downloaded to this phone
+	Local    bool     `json:"local"`             // downloaded to this phone
+	Watched  bool     `json:"watched,omitempty"` // played to the end (the Watched tab)
+	Disk     string   `json:"disk,omitempty"`    // where the file is on this PC, "" when it isn't
 	Subs     []LibSub `json:"subs,omitempty"`
 	Pos      int64    `json:"pos,omitempty"` // where playback left off, milliseconds
 	Dur      int64    `json:"dur,omitempty"`
@@ -53,20 +55,23 @@ type LibFile struct {
 // LibSeason is the episodes of a show's season that are in the library.
 type LibSeason struct {
 	Number   int       `json:"number"`
+	State    string    `json:"state,omitempty"` // "done" (the Watched tab)
 	Episodes []LibFile `json:"episodes"`
 }
 
 // LibTitle is a movie or a show.
 type LibTitle struct {
-	Kind    string      `json:"kind"` // "movie" or "show"
-	Title   string      `json:"title"`
-	Year    int         `json:"year,omitempty"`
-	Norm    string      `json:"norm"`
-	Folder  string      `json:"folder"`
-	Files   []LibFile   `json:"files,omitempty"`   // a movie's videos
-	Seasons []LibSeason `json:"seasons,omitempty"` // a show's seasons
-	Size    int64       `json:"size"`
-	Newest  int64       `json:"newest"`
+	Kind      string      `json:"kind"` // "movie" or "show"
+	Title     string      `json:"title"`
+	Year      int         `json:"year,omitempty"`
+	Norm      string      `json:"norm"`
+	Folder    string      `json:"folder"`
+	Files     []LibFile   `json:"files,omitempty"`   // a movie's videos
+	Seasons   []LibSeason `json:"seasons,omitempty"` // a show's seasons
+	Size      int64       `json:"size"`
+	Newest    int64       `json:"newest"`
+	State     string      `json:"state,omitempty"`     // "watching" or "done" (the Watched tab)
+	LocalSize int64       `json:"localSize,omitempty"` // bytes of it on this PC
 }
 
 // MediaStore is a place downloads can be kept.

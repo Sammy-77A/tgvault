@@ -29,21 +29,32 @@ type mailTG struct {
 		id   int
 		text string
 	}
+	missing map[int]bool  // messages that don't exist in Telegram
+	sizes   map[int]int64 // sizes to answer Exists with (0 = unknown size)
 }
 
 func (f *mailTG) Info() tgclient.Info                                         { return tgclient.Info{Status: tgclient.StatusReady} }
 func (f *mailTG) WaitReady(context.Context) error                             { return nil }
 func (f *mailTG) Upload(context.Context, tgclient.UploadRequest) (int, error) { return 0, io.EOF }
 func (f *mailTG) Download(context.Context, int, io.Writer) error              { return io.EOF }
-func (f *mailTG) DownloadFrom(context.Context, int, int64, io.Writer) error { return io.EOF }
+func (f *mailTG) DownloadFrom(context.Context, int, int64, io.Writer) error   { return io.EOF }
 func (f *mailTG) ReadBlock(context.Context, int, int64) ([]byte, error)       { return nil, io.EOF }
 func (f *mailTG) Thumbs(context.Context, []int) (map[int][]byte, error)       { return nil, nil }
 func (f *mailTG) DeleteMessages(context.Context, []int) error                 { return nil }
 func (f *mailTG) EditCaption(context.Context, int, string) error              { return nil }
 func (f *mailTG) Exists(_ context.Context, ids []int) (map[int]tgclient.RemoteFile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	out := map[int]tgclient.RemoteFile{}
 	for _, id := range ids {
-		out[id] = tgclient.RemoteFile{MsgID: id}
+		if f.missing[id] {
+			continue
+		}
+		rf := tgclient.RemoteFile{MsgID: id}
+		if f.sizes != nil {
+			rf.Size = f.sizes[id]
+		}
+		out[id] = rf
 	}
 	return out, nil
 }

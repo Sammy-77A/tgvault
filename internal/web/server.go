@@ -242,6 +242,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/mb/subs/search", s.mbSubsSearch)
 	s.mux.HandleFunc("POST /api/mb/subs/get", s.mbSubsGet)
 	s.mux.HandleFunc("POST /api/mb/subs/key", s.mbSubsKey)
+
+	s.mux.HandleFunc("GET /api/watch/list", s.watchList)
+	s.mux.HandleFunc("POST /api/watch/open", s.watchOpen)
+	s.mux.HandleFunc("POST /api/watch/done", s.watchDone)
+	s.mux.HandleFunc("POST /api/watch/forget", s.watchForget)
 	s.mux.HandleFunc("GET /sub/", s.sub)
 	s.mux.HandleFunc("GET /api/media", s.media)
 	s.mux.HandleFunc("POST /api/media/key", s.mediaKey)
