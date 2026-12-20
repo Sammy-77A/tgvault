@@ -171,6 +171,7 @@ func startVLC(exe string, files []string, startAt int64) (*vlcSession, error) {
 	}
 	args = append(args, files...)
 	cmd := exec.Command(exe, args...)
+	hideConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -1021,35 +1022,62 @@ func (s *Server) playMode(disk string) string {
 	return codecMode(v, a)
 }
 
-// playDuration reads a file's running time with ffmpeg, in milliseconds.
-func (s *Server) playDuration(disk string) int64 {
+// ffprobePath finds ffprobe next to ffmpeg (the builds ship both).
+func (s *Server) ffprobePath() string {
+	if s.ffprobeOverride != "" {
+		return s.ffprobeOverride
+	}
+	if p, err := exec.LookPath("ffprobe"); err == nil {
+		return p
+	}
+	p := filepath.Join(s.eng.DataDir(), "tools", "ffprobe.exe")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	return ""
+}
+
+// playDuration reads a file's true running time with ffprobe, in seconds
+// (0 when neither ffprobe nor ffmpeg could say).
+func (s *Server) playDuration(disk string) float64 {
 	key := "mb.dur:" + disk
 	stamp := fileStamp(disk)
 	if v := s.st.Get(key); v != "" {
 		parts := strings.SplitN(v, "|", 2)
 		if len(parts) == 2 && parts[1] == stamp {
-			ms, _ := strconv.ParseInt(parts[0], 10, 64)
-			return ms
+			sec, _ := strconv.ParseFloat(parts[0], 64)
+			return sec
 		}
 	}
-	out, err := exec.Command(s.ffmpegPath(), "-i", disk).CombinedOutput()
-	if err != nil && !strings.Contains(string(out), "Duration:") {
-		_ = s.st.Set(key, "0|"+stamp)
-		return 0
+	sec := 0.0
+	if ff := s.ffprobePath(); ff != "" {
+		cmd := exec.Command(ff, "-v", "error", "-show_entries", "format=duration",
+			"-of", "csv=p=0", disk)
+		hideConsole(cmd)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			sec, _ = strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+		}
 	}
-	// "  Duration: 00:01:23.45,"
-	m := regexp.MustCompile(`Duration: (\d+):(\d+):([\d.]+)`).FindStringSubmatch(string(out))
-	if m == nil {
-		return 0
+	if sec == 0 {
+		// ffprobe wasn't there: read ffmpeg's own answer
+		cmd := exec.Command(s.ffmpegPath(), "-i", disk)
+		hideConsole(cmd)
+		out, err := cmd.CombinedOutput()
+		if err == nil || strings.Contains(string(out), "Duration:") {
+			m := regexp.MustCompile(`Duration: (\d+):(\d+):([\d.]+)`).FindStringSubmatch(string(out))
+			if m != nil {
+				var h, mn int
+				var f float64
+				fmt.Sscanf(m[1], "%d", &h)
+				fmt.Sscanf(m[2], "%d", &mn)
+				fmt.Sscanf(m[3], "%f", &f)
+				sec = float64(h*3600+mn*60) + f
+			}
+		}
 	}
-	var h, mn int
-	var sec float64
-	fmt.Sscanf(m[1], "%d", &h)
-	fmt.Sscanf(m[2], "%d", &mn)
-	fmt.Sscanf(m[3], "%f", &sec)
-	ms := int64((h*3600+mn*60)*1000) + int64(sec*1000)
-	_ = s.st.Set(key, fmt.Sprintf("%d|%s", ms, stamp))
-	return ms
+	_ = s.st.Set(key, fmt.Sprintf("%f|%s", sec, stamp))
+	return sec
 }
 
 // watchPlayURL answers with the link the page's player opens: the file
@@ -1087,7 +1115,7 @@ func (s *Server) watchPlayURL(w http.ResponseWriter, r *http.Request) {
 	}
 	key := s.plays.addLocal(disk)
 	name := path.Base(disk)
-	link := "/api/watch/stream?key=" + key + "&ss=" + strconv.FormatFloat(body.SS, 'f', 3, 64)
+	link := "/api/watch/stream?key=" + key + "&start=" + strconv.FormatFloat(body.SS, 'f', 3, 64)
 	if mode == "direct" {
 		link = "/play/" + key + "/" + url.PathEscape(name)
 	}
@@ -1108,10 +1136,19 @@ func (s *Server) watchStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	k, ok := s.plays.get(r.URL.Query().Get("key"))
+	key := r.URL.Query().Get("key")
+	k, ok := s.plays.get(key)
 	if !ok || k.local == "" {
 		http.Error(w, "this link has expired", http.StatusNotFound)
 		return
+	}
+	// seeking replaces the conversion: stop the previous one for this link
+	// so processes don't pile up (the request context below does the rest
+	// when the page stops listening)
+	if prev, loaded := s.transcodes.Load(key); loaded {
+		if kill, ok := prev.(func()); ok && kill != nil {
+			kill()
+		}
 	}
 	v, a := media.ProbeVideo(k.local)
 	ff := s.ffmpegPath()
@@ -1120,8 +1157,8 @@ func (s *Server) watchStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := []string{"-v", "error"}
-	if qss := r.URL.Query().Get("ss"); qss != "" && qss != "0" {
-		args = append(args, "-ss", qss)
+	if qstart := r.URL.Query().Get("start"); qstart != "" && qstart != "0" {
+		args = append(args, "-ss", qstart)
 	}
 	args = append(args, "-i", k.local, "-map", "0:v:0")
 	if a != "" {
@@ -1132,7 +1169,10 @@ func (s *Server) watchStream(w http.ResponseWriter, r *http.Request) {
 	if media.IsVideoCodecPlayable(v) {
 		args = append(args, "-c:v", "copy")
 	} else {
-		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23")
+		// pix_fmt yuv420p: sources are often 10-bit (x265), and browsers
+		// can't decode High10 H.264 - they would show a black picture
+		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+			"-pix_fmt", "yuv420p")
 	}
 	if a != "" && !media.IsAudioCodecPlayable(a) {
 		args = append(args, "-c:a", "aac", "-b:a", "160k")
@@ -1142,6 +1182,10 @@ func (s *Server) watchStream(w http.ResponseWriter, r *http.Request) {
 	args = append(args, "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
 		"-f", "mp4", "pipe:1")
 	cmd := exec.CommandContext(r.Context(), ff, args...)
+	hideConsole(cmd)
+	stop := func() { _ = cmd.Process.Kill() }
+	s.transcodes.Store(key, stop)
+	defer s.transcodes.Delete(key)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		http.Error(w, tgclient.Friendly(err), 500)
@@ -1244,31 +1288,36 @@ func downloadFFmpeg(dir string) error {
 		return err
 	}
 	defer z.Close()
-	var exe *zip.File
-	for _, f := range z.File {
-		if strings.HasSuffix(f.Name, "/bin/ffmpeg.exe") {
-			exe = f
-			break
-		}
-	}
-	if exe == nil {
-		return errors.New("the ffmpeg download had no ffmpeg.exe")
-	}
-	src, err := exe.Open()
-	if err != nil {
-		return err
-	}
-	defer src.Close()
+	// both tools ship in the build; ffprobe answers the true duration
 	if err := os.MkdirAll(filepath.Join(dir, "tools"), 0o700); err != nil {
 		return err
 	}
-	dst, err := os.Create(filepath.Join(dir, "tools", "ffmpeg.exe"))
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-	if _, err := io.Copy(dst, src); err != nil {
-		return err
+	for _, want := range []string{"ffmpeg.exe", "ffprobe.exe"} {
+		var exe *zip.File
+		for _, f := range z.File {
+			if strings.HasSuffix(f.Name, "/bin/"+want) {
+				exe = f
+				break
+			}
+		}
+		if exe == nil {
+			return errors.New("the ffmpeg download had no " + want)
+		}
+		src, err := exe.Open()
+		if err != nil {
+			return err
+		}
+		dst, err := os.Create(filepath.Join(dir, "tools", want))
+		if err != nil {
+			src.Close()
+			return err
+		}
+		_, err = io.Copy(dst, src)
+		dst.Close()
+		src.Close()
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

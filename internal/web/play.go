@@ -210,6 +210,7 @@ func (s *Server) playVLC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cmd := exec.Command(vlc, s.playURL(msg, entry, name))
+	hideConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		fail(w, 500, tgclient.Friendly(err))
 		return

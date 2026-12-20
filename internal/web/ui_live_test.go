@@ -153,6 +153,11 @@ func TestUIServe(t *testing.T) {
 		copy(filepath.Join(clips, "h264_aac.mp4"), "Shows/Probe Show (2024)/Season 01/Probe Show - S01E01.mp4")
 		copy(filepath.Join(clips, "hevc_aac.mkv"), "Shows/Probe Show (2024)/Season 01/Probe Show - S01E02.mkv")
 		copy(filepath.Join(clips, "h264_ac3.mkv"), "Shows/Probe Show (2024)/Season 01/Probe Show - S01E03.mkv")
+		if _, err := os.Stat(filepath.Join(clips, "hevc10.mkv")); err == nil {
+			copy(filepath.Join(clips, "hevc10.mkv"), "Shows/Probe Show (2024)/Season 01/Probe Show - S01E04.mkv")
+			copy(filepath.Join(clips, "long60.mkv"), "Shows/Probe Show (2024)/Season 01/Probe Show - S01E05.mkv")
+			copy(filepath.Join(clips, "hevc90.mkv"), "Shows/Probe Show (2024)/Season 01/Probe Show - S01E06.mkv")
+		}
 		tools := filepath.Join(dir, "tools")
 		if err := os.MkdirAll(tools, 0o755); err != nil {
 			t.Fatal(err)

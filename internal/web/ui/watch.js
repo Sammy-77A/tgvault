@@ -681,7 +681,7 @@ async function watchFreeAll(paths, total) {
 // ---- keyboard and leaving the tab ----
 
 document.addEventListener("keydown", (ev) => {
-	if (ev.key === "Escape" && W.detailFolder) { closeWatchDetail(); }
+	if (ev.key === "Escape" && !WP.open && W.detailFolder) { closeWatchDetail(); }
 });
 
 document.addEventListener("click", (ev) => {
@@ -757,30 +757,42 @@ function buildWatchPlayer() {
 	document.body.appendChild(overlay);
 
 	v.addEventListener("loadeddata", () => { document.getElementById("wpSpinner").hidden = true; });
+	v.addEventListener("error", () => {
+		if (!WP.open || !v.currentSrc) return;
+		document.getElementById("wpSpinner").hidden = true;
+		wpShowError("the stream stopped - it can be retried");
+	});
 	v.addEventListener("waiting", () => { document.getElementById("wpSpinner").hidden = false; });
 	v.addEventListener("playing", () => { document.getElementById("wpSpinner").hidden = true; wpPlayLabel(); });
 	v.addEventListener("pause", wpPlayLabel);
 	v.addEventListener("ended", () => { wpReportProgress(true); wpPlayNext(); });
 	bar.addEventListener("input", (ev) => wpSeekTo((+ev.target.value / 1000) * WP.dur));
 	v.addEventListener("timeupdate", () => {
-		if (WP.mode !== "transcode") bar.value = Math.round((v.currentTime / (WP.dur || 1)) * 1000);
-		else bar.value = Math.round(((WP.ss + v.currentTime) / (WP.dur || 1)) * 1000);
-		time.textContent = wpClock(WP.mode === "transcode" ? WP.ss + v.currentTime : v.currentTime) + " / " + wpClock(WP.dur);
+		const at = WP.mode === "transcode" ? WP.ss + v.currentTime : v.currentTime;
+		bar.value = Math.round((at / (WP.dur || 1)) * 1000);
+		time.textContent = wpClock(at) + " / " + wpClock(WP.dur);
 	});
 	document.getElementById("wpPlay").addEventListener("click", () => { v.paused ? v.play() : v.pause(); });
 	document.getElementById("wpBack").addEventListener("click", () => wpSeekTo((WP.mode === "transcode" ? WP.ss : 0) + v.currentTime - 10));
 	document.getElementById("wpFwd").addEventListener("click", () => wpSeekTo((WP.mode === "transcode" ? WP.ss : 0) + v.currentTime + 10));
 	nextBtn.addEventListener("click", () => { if (WP.next) { const n = WP.next; WP.next = null; openWatchPlayer(WP.t, n); } });
 	document.getElementById("wpVLC").addEventListener("click", () => { const t = WP.t, f = WP.file; wpClosePlayer(); watchPlay(t.folder, f.path); });
-	document.getElementById("wpFull").addEventListener("click", () => {
-		if (document.fullscreenElement) document.exitFullscreen();
-		else overlay.requestFullscreen();
-	});
+	document.getElementById("wpFull").addEventListener("click", wpToggleFullscreen);
+	v.addEventListener("dblclick", wpToggleFullscreen);
+	document.addEventListener("fullscreenchange", wpPlayLabel);
 	document.getElementById("wpClose").addEventListener("click", wpClosePlayer);
 	vol.addEventListener("input", (ev) => { v.volume = +ev.target.value / 100; v.muted = false; });
 	v.addEventListener("volumechange", () => { if (!vol.matches(":active")) vol.value = v.muted ? 0 : Math.round(v.volume * 100); });
 	overlay.addEventListener("mousemove", wpWakeControls);
 	overlay.addEventListener("click", (ev) => { if (ev.target === v) { v.paused ? v.play() : v.pause(); } });
+}
+
+// wpToggleFullscreen fullscreens the player container, so the custom
+// controls and overlays stay visible.
+function wpToggleFullscreen() {
+	if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+	const o = document.getElementById("wpOverlay");
+	if (o) o.requestFullscreen().catch((e) => toast("Fullscreen: " + e.message));
 }
 
 function wpPlayLabel() {
@@ -805,20 +817,25 @@ function wpClock(sec) {
 	return (h ? h + ":" + wPad(m) : String(m)) + ":" + wPad(s);
 }
 
-async function wpStartSource(ss) {
+async function wpStartSource(startSec) {
 	const v = document.getElementById("wpVideo");
-	WP.ss = ss;
+	WP.ss = startSec;
+	document.getElementById("wpSpinner").hidden = false;
+	wpHideError();
 	try {
-		const r = await api("/api/watch/playurl", { path: WP.file.path, ss });
+		// duration comes from ffprobe, in seconds: the converted stream's own
+		// duration is a guess and must never be used
+		const r = await api("/api/watch/playurl", { path: WP.file.path, ss: startSec });
 		WP.mode = r.mode;
-		WP.dur = r.duration || WP.file.dur || 0;
+		WP.dur = r.duration > 0 ? r.duration : (WP.file.dur || 0) / 1000;
 		v.src = r.url;
-		v.play().catch(() => { /* autoplay policies */ });
-		document.getElementById("wpSeek").value = Math.round((ss / (WP.dur || 1)) * 1000);
+		v.play().catch(() => { /* headless/autoplay policies; a real click can play */ });
+		document.getElementById("wpSeek").value = Math.round((startSec / (WP.dur || 1)) * 1000);
 		wpReportProgressSoon();
 	} catch (e) {
-		toast(e.message);
-		wpClosePlayer();
+		// never leave the player over an error: say it and offer ways out
+		document.getElementById("wpSpinner").hidden = true;
+		wpShowError(e.message);
 	}
 }
 
@@ -829,8 +846,8 @@ function wpSeekTo(sec) {
 		v.currentTime = sec;
 		return;
 	}
-	// the converted stream starts where it is asked to
-	document.getElementById("wpSpinner").hidden = false;
+	// the converted stream can't be seeked with byte ranges: the encode
+	// restarts at the requested time (the old one is stopped server-side)
 	wpStartSource(sec);
 }
 
@@ -839,8 +856,10 @@ function wpSeekTo(sec) {
 function wpReportProgress(ended) {
 	const v = document.getElementById("wpVideo");
 	if (!v || !WP.file) return;
+	// the real position in the file: where the stream started, plus where
+	// playback is within it
 	const pos = Math.round((WP.mode === "transcode" ? WP.ss + v.currentTime : v.currentTime) * 1000);
-	const dur = Math.round((WP.dur || v.duration || 0) * 1000);
+	const dur = Math.round((WP.dur || 0) * 1000);
 	if (dur <= 0) return;
 	api("/api/watch/progress", { path: WP.file.path, pos: ended ? dur : pos, dur }).catch(() => {});
 }
@@ -853,11 +872,8 @@ function wpReportProgressSoon() {
 function wpPlayNext() {
 	const n = WP.next;
 	if (!n) { wpClosePlayer(); loadWatched(); return; }
-	WP.file = null;
 	WP.next = wpNextAfter(WP.t, n.path);
 	WP.file = n;
-	WP.ss = 0;
-	document.getElementById("wpSpinner").hidden = false;
 	wpStartSource(0);
 }
 
@@ -866,6 +882,7 @@ function wpClosePlayer() {
 	clearInterval(WP.timer);
 	const v = document.getElementById("wpVideo");
 	if (v) { wpReportProgress(false); v.pause(); v.removeAttribute("src"); v.load(); }
+	wpHideError();
 	const o = document.getElementById("wpOverlay");
 	if (o) o.hidden = true;
 	if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -902,6 +919,11 @@ document.addEventListener("keydown", (ev) => {
 	if (!v) return;
 	const base = WP.mode === "transcode" ? WP.ss : 0;
 	switch (ev.key) {
+		case "Escape":
+			ev.preventDefault();
+			if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+			else wpClosePlayer();
+			break;
 		case " ": case "Enter": ev.preventDefault(); v.paused ? v.play() : v.pause(); break;
 		case "ArrowLeft": ev.preventDefault(); wpSeekTo(base + v.currentTime - 10); break;
 		case "ArrowRight": ev.preventDefault(); wpSeekTo(base + v.currentTime + 10); break;
@@ -912,6 +934,27 @@ document.addEventListener("keydown", (ev) => {
 		case "n": case "N": if (WP.next) document.getElementById("wpNext").click(); break;
 	}
 });
+
+// wpShowError puts the problem inside the player, with ways out; it never
+// closes the player or navigates away.
+function wpShowError(message) {
+	const stage = document.querySelector(".wp-stage");
+	if (!stage) return;
+	wpHideError();
+	const box = el("div", { class: "wp-error" },
+		el("p", {}, "Playback hit a problem: ", el("b", {}, message)),
+		el("div", { class: "wp-error-actions" },
+			el("button", { class: "wh-play", type: "button",
+				onclick: () => wpStartSource(WP.ss) }, "Retry"),
+			el("button", { class: "wh-ghost", type: "button",
+				onclick: () => { const t = WP.t, f = WP.file; wpClosePlayer(); watchPlay(t.folder, f.path); } }, "Play in VLC")));
+	stage.appendChild(box);
+}
+
+function wpHideError() {
+	const old = document.querySelector(".wp-error");
+	if (old) old.remove();
+}
 
 // how a file plays, as a badge on its row
 function wpBadge(f) {
