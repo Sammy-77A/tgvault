@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Sammy-77A/tgvault/internal/backup"
@@ -52,25 +51,22 @@ var uiVersion = func() string {
 
 // Server is the local web interface.
 type Server struct {
-	st              *store.Store
-	tg              *tgclient.Client
-	eng             *backup.Engine
-	token           string
-	addr            string
-	version         string
-	quit            func()
-	mux             *http.ServeMux
-	notify          *notify.Watcher
-	pairing         *pair.Listener // set on devices that can be logged in from the PC
-	phone           *Phone         // set when running on a phone
-	shares          shareDirs      // folders for files being shared or opened (phone)
-	plays           playKeys       // links handed to video players
-	transcodes      sync.Map       // play key -> kill func of the running conversion
-	ffmpegOverride  string         // tests: the ffmpeg to use instead of the found one
-	ffprobeOverride string         // tests: ditto for ffprobe
-	library         string         // set in the library app: the only folder it shows
-	mb              mbState        // the movie app's bookkeeping
-	lists           listKeys       // playlists handed to the native player
+	st      *store.Store
+	tg      *tgclient.Client
+	eng     *backup.Engine
+	token   string
+	addr    string
+	version string
+	quit    func()
+	mux     *http.ServeMux
+	notify  *notify.Watcher
+	pairing *pair.Listener // set on devices that can be logged in from the PC
+	phone   *Phone         // set when running on a phone
+	shares  shareDirs      // folders for files being shared or opened (phone)
+	plays   playKeys       // links handed to video players
+	library string         // set in the library app: the only folder it shows
+	mb      mbState        // the movie app's bookkeeping
+	lists   listKeys       // playlists handed to the native player
 
 	tmdbBase, imageBase string // tests point these at a fake TMDB
 	subsBase, subsDL    string // ... and a fake subtitle service
@@ -110,7 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-src https://www.youtube-nocookie.com")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
 	if r.URL.Path == "/api/ping" {
@@ -255,12 +251,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/watch/seen", s.watchSeen)
 	s.mux.HandleFunc("POST /api/watch/fixmatch", s.watchFixMatch)
 	s.mux.HandleFunc("POST /api/watch/forget", s.watchForget)
-	s.mux.HandleFunc("POST /api/watch/playurl", s.watchPlayURL)
-	s.mux.HandleFunc("GET /api/watch/stream", s.watchStream)
-	s.mux.HandleFunc("POST /api/watch/progress", s.watchProgress)
-	s.mux.HandleFunc("POST /api/watch/ffmpeg", s.watchFFmpeg)
-	s.mux.HandleFunc("GET /api/watch/hls/", s.watchHLS)
-	s.mux.HandleFunc("POST /api/watch/hls-stop", s.watchHLSStop)
 	s.mux.HandleFunc("GET /sub/", s.sub)
 	s.mux.HandleFunc("GET /api/media", s.media)
 	s.mux.HandleFunc("POST /api/media/key", s.mediaKey)

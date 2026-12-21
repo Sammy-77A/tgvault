@@ -513,29 +513,11 @@ body.viewing > .jump.page { display: none; }
 .wd-pick .wp:hover { color: var(--wtext); }
 .wd-empty { color: var(--wmuted); padding: 2rem 0; text-align: center; }
 
-/* how a file plays (per-file badge) */
-.wbadge { font-size: .66rem; font-weight: 700; padding: .08rem .45rem; border-radius: 999px; border: 1px solid var(--wline); }
-.wbadge.direct { color: var(--waccent); }
-.wbadge.trans { color: var(--warn); }
-.wbadge.vlc { color: var(--wmuted); }
-
 /* the in-page player: Video.js 10 (vendored) with the app's theme */
-.wp-overlay { position: fixed; inset: 0; z-index: 80; background: #000; }
-.wp-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-.wp-stage video-player { width: 100%; height: 100%; }
-.wp-player, .wp-player video-skin { --media-accent: #5fb39a; --media-accent-foreground: #0c1512;
   --media-background: #000; --media-font-family: inherit; --media-border-color: #26302c; }
-.wp-close { position: absolute; top: 1rem; left: 1rem; z-index: 5; background: rgba(20,24,22,.8);
   color: #fff; border: 1px solid #3a443f; border-radius: 999px; width: 36px; height: 36px; cursor: pointer; }
-.wp-close:hover { border-color: #93a09a; }
-.wp-actions { position: absolute; top: 1rem; right: 1rem; z-index: 5; display: flex; gap: .5rem; }
-.wp-act { background: rgba(20,24,22,.8); color: #fff; border: 1px solid #3a443f; border-radius: 8px;
   padding: .35rem .7rem; font: inherit; font-size: .85rem; cursor: pointer; }
-.wp-act:hover { border-color: #93a09a; }
-.wp-error { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 1rem;
   align-items: center; justify-content: center; background: rgba(5,8,7,.9); text-align: center; padding: 2rem; z-index: 6; }
-.wp-error p { color: #e8ecea; margin: 0; }
-.wp-error-actions { display: flex; gap: .6rem; }
 
 /* stats strip */
 .wstats { display: flex; gap: 1.6rem; color: var(--wmuted); font-size: .88rem; padding: .5rem 0 0; }

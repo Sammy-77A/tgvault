@@ -159,7 +159,7 @@ function watchRestoreAfterRender() {
 }
 
 setInterval(() => {
-	if (tab === "watched" && !W.detailFolder && !WP.open) watchSavePrefs();
+	if (tab === "watched" && !W.detailFolder) watchSavePrefs();
 }, 3000);
 
 function buildWatchTop() {
@@ -198,15 +198,7 @@ function buildWatchTop() {
 		if (saved.cloud) { W.cloud = saved.cloud; cloud.querySelector("input").checked = true; }
 		if (saved.q) { W.q = saved.q; search.value = saved.q; }
 	} catch { /* ignore */ }
-	const ffBtn = el("button", { id: "watchFF", class: "wd-mini", type: "button", title: "Downloads ffmpeg once (~100 MB), so files the browser can't decode play in the page",
-		onclick: async () => {
-			try {
-				await api("/api/watch/ffmpeg", {});
-				toast("Downloading ffmpeg in the background…");
-				setTimeout(loadWatched, 5000);
-			} catch (e) { toast(e.message); }
-		} }, "Get ffmpeg — for in-page playing");
-	replace(top, search, filter, sort, cloud, surprise, count, ffBtn);
+	replace(top, search, filter, sort, cloud, surprise, count);
 }
 
 function wposter(t, size) {
@@ -285,7 +277,7 @@ function renderWatchHero(ts) {
 					t.year ? String(t.year) : null, watchPct(t) + "%"].filter(Boolean).join(" · ")),
 			el("p", { class: "wh-over", id: "whOver" }, "…"),
 			el("div", { class: "wh-actions" },
-				el("button", { class: "wh-play", type: "button", onclick: (ev) => { ev.stopPropagation(); openWatchPlayer(t, f); } }, "▶ ", label),
+				el("button", { class: "wh-play", type: "button", onclick: (ev) => { ev.stopPropagation(); watchPlay(t.folder, f ? f.path : null); } }, "▶ ", label),
 				el("button", { class: "wh-ghost", type: "button", onclick: (ev) => { ev.stopPropagation(); openWatchDetail(t.folder); } }, "Browse episodes"))));
 	replace(host, hero);
 	// the backdrop and the words come from the detail answer, in the background
@@ -338,14 +330,6 @@ function renderWatchRows(ts) {
 	}
 	const count = $("watchCount");
 	if (count) count.textContent = `${ts.length} of ${W.titles.length} titles`;
-	const ff = $("watchFF");
-	if (ff) {
-		const need = W.titles.some((t) => (t.files || []).concat(...(t.seasons || []).map((sn) => sn.episodes || []))
-			.some((f) => f.disk && f.play === "vlc"));
-		ff.hidden = W.raw && W.raw.ffmpeg ? true : !need;
-		ff.disabled = !!(W.raw && W.raw.ffmpegBusy);
-		ff.textContent = W.raw && W.raw.ffmpegBusy ? "Downloading ffmpeg…" : "Get ffmpeg — for in-page playing";
-	}
 	replace($("watchRows"), rows.length ? rows : el("div", { class: "wd-empty" }, "Nothing matches."));
 }
 // ---- the detail overlay ----
@@ -435,7 +419,7 @@ function renderWatchDetail() {
 							: `${bytes(t.localSize)} of ${bytes(t.size)} here`)))),
 		el("div", { class: "wd-actions" },
 			f ? el("button", { class: "wh-play", type: "button",
-				onclick: () => openWatchPlayer(t, f) }, "▶ ", resuming ? "Resume" : "Play") : null,
+				onclick: () => watchPlay(t.folder, f.path) }, "▶ ", resuming ? "Resume" : "Play") : null,
 			!t.localSize ? el("span", { class: "wd-meta" }, "Not on this PC — nothing to play here.") : null,
 			el("button", { class: "wh-ghost", type: "button", onclick: () => watchFixMatchUI(t) }, "Fix match"),
 			t.state ? el("button", { class: "wh-ghost", type: "button", onclick: () => watchForgetFlow(t) }, "Forget") : null,
@@ -477,8 +461,8 @@ function watchEpRow(t, sn, e) {
 	const here = f && f.disk;
 	return el("div", { class: "wd-ep" },
 		el("div", {
-			class: "wd-still" + (here ? " shimmer" : ""), title: here ? "Play" : "Not on this PC",
-			onclick: here ? () => openWatchPlayer(t, f) : null,
+			class: "wd-still" + (here ? " shimmer" : ""), title: here ? "Play in VLC" : "Not on this PC",
+			onclick: here ? () => watchPlay(t.folder, f.path) : null,
 		},
 			e.still ? (() => {
 				const img = el("img", { loading: "lazy", alt: "", src: `/api/mb/img?p=${encodeURIComponent(e.still)}&s=w185` });
@@ -496,13 +480,12 @@ function watchEpRow(t, sn, e) {
 			f && !here ? el("div", { class: "wd-ep-over" }, "In your backup, not on this PC") : null),
 		el("div", { class: "wd-ep-side" },
 			f && f.watched ? el("span", { class: "wd-check", title: "Watched" }, "✓") : null,
-			wpBadge(f),
-			f ? el("button", {
+						f ? el("button", {
 				class: "wd-mini", type: "button", title: f.watched ? "Mark unwatched" : "Mark watched",
 				onclick: () => watchSetSeen(f.path, !f.watched),
 			}, f.watched ? "Unwatch" : "Watched") : null,
-			f && here ? el("button", { class: "wd-mini", type: "button", title: "Play",
-				onclick: () => openWatchPlayer(t, f) }, "Play") : null,
+			f && here ? el("button", { class: "wd-mini", type: "button", title: "Play in VLC",
+				onclick: () => watchPlay(t.folder, f.path) }, "Play") : null,
 			f && here ? el("button", { class: "wd-mini danger", type: "button", title: "Delete from this PC",
 				onclick: () => watchDeleteFlow(t, null, f) }, "Delete") : null));
 }
@@ -681,7 +664,7 @@ async function watchFreeAll(paths, total) {
 // ---- keyboard and leaving the tab ----
 
 document.addEventListener("keydown", (ev) => {
-	if (ev.key === "Escape" && !WP.open && W.detailFolder) { closeWatchDetail(); }
+	if (ev.key === "Escape" && W.detailFolder) { closeWatchDetail(); }
 });
 
 document.addEventListener("click", (ev) => {
@@ -696,231 +679,4 @@ document.addEventListener("click", (ev) => {
 if (location.hash === "#watched") {
 	const open = () => { if (typeof tab !== "undefined") { showTab("watched"); } else { setTimeout(open, 50); } };
 	open();
-}
-
-// ---- the in-page player (Video.js 10, vendored locally; HLS through its
-// bundled hls.js engine) ----
-
-// WP is the player's state. mode is "direct" (the browser decodes the file
-// itself) or "hls" (the app streams it converted through HLS playlists built
-// from ffprobe's true duration, so seeking is native). Files that can play
-// in neither open in VLC instead.
-const WP = { open: false, t: null, file: null, next: null, timer: null, key: null };
-// wpPos remembers the live playback position of each file, fresher than the
-// detail data the play button was rendered from.
-const wpPos = {};
-
-// wpBrowserCan is the runtime check: the server says what the file is, the
-// browser says whether it can decode that combination.
-function wpBrowserCan(codecs) {
-	if (!codecs) return false;
-	const [video, audio] = codecs.split("+");
-	const vType = { "H.264": "avc1.640028", HEVC: "hvc1.1.6.L93.B0", AV1: "av01.0.05M.08", "VP9": "vp09.00.10.08" }[video];
-	if (!vType) return false;
-	const aType = { AAC: "mp4a.40.2", MP3: "mp3", FLAC: "flac", Opus: "opus" }[audio] || "";
-	const codecsParam = aType ? `video/mp4; codecs="${vType},${aType}"` : `video/mp4; codecs="${vType}"`;
-	const v = document.createElement("video");
-	if (v.canPlayType(codecsParam)) return true;
-	return !!v.canPlayType(`video/x-matroska; codecs="${vType}${aType ? "," + aType : ""}"`);
-}
-
-async function openWatchPlayer(t, f) {
-	if (!f || !f.disk || f.play === "vlc" || !f.play) { watchPlay(t.folder, f && f.path); return; }
-	WP.t = t;
-	WP.file = f;
-	if (wpPos[f.path] !== undefined) f = Object.assign({}, f, { pos: wpPos[f.path], dur: wpPos[f.path + ":dur"] || f.dur });
-	WP.next = wpNextAfter(t, f.path);
-	// the page decides the pipeline: direct when the browser can decode the
-	// file, HLS (converted by the app) when it can't
-	const pipeline = f.play === "direct" && wpBrowserCan(f.codecs) ? "direct" : "hls";
-	let r;
-	try {
-		r = await api("/api/watch/playurl", { path: f.path, pipeline });
-	} catch (e) {
-		buildWatchPlayer(null, pipeline, 0);
-		WP.open = true;
-		wpActionBar();
-		wpShowError(e.message);
-		return;
-	}
-	if (!WP.file || WP.file.path !== f.path) return; // switched meanwhile
-	WP.key = wpKeyOf(r.url);
-	WP.open = true;
-	wpActionBar();
-	const res = watchResume(Object.assign({}, t, { files: t.files && t.files.map(x => x.path === f.path ? f : x),
-		seasons: t.seasons && t.seasons.map(sn => ({ number: sn.number, state: sn.state,
-			episodes: (sn.episodes || []).map(x => x.path === f.path ? f : x) })) }));
-	buildWatchPlayer(r.url, r.pipeline || pipeline, res && res.path === f.path ? res.pos / 1000 : 0);
-}
-
-// wpNextAfter is the next unwatched episode that is here, in watching order.
-function wpNextAfter(t, chosen) {
-	const eps = [];
-	for (const sn of t.seasons || []) for (const f of sn.episodes || []) eps.push(f);
-	let past = false;
-	for (const f of eps) {
-		if (f.path === chosen) { past = true; continue; }
-		if (past && f.disk && !f.watched) return f;
-	}
-	return null;
-}
-
-// wpKeyOf pulls the play key out of a playlist link, so closing the player
-// can throw the cached segments away.
-function wpKeyOf(url) {
-	const m = String(url).match(/\/api\/watch\/hls\/([^/]+)\//);
-	return m ? m[1] : null;
-}
-
-function buildWatchPlayer(url, pipeline, resumeSec) {
-	const overlay = document.getElementById("wpOverlay");
-	overlay.hidden = false;
-	document.body.style.overflow = "hidden";
-	const stage = overlay.querySelector(".wp-stage");
-	// a fresh player each time: swapping sources across episodes and
-	// pipelines stays predictable
-	if (url) {
-		const media = pipeline === "hls"
-			? el("hlsjs-video", { src: url, playsinline: "" })
-			: el("video", { src: url, playsinline: "" });
-		// the media element sits inside the skin, per Video.js's layout
-		replace(stage, el("video-player", { class: "wp-player" },
-			el("video-skin", { style: "display:block;width:100%;aspect-ratio:16/9;" }, media)));
-	} else {
-		replace(stage, null);
-	}
-	if (!url) return;
-	const media = stage.querySelector("video, hlsjs-video");
-	media.addEventListener("error", () => {
-		if (!WP.open || !media.currentSrc) return;
-		wpShowError("the stream stopped - it can be retried");
-	});
-	// the real position, on the file's own timeline (the HLS playlist covers
-	// the whole file), reported every few seconds; reaching the end marks
-	// the episode watched without a click
-	let last = 0;
-	media.addEventListener("timeupdate", () => {
-		if (media.currentTime - last < 8) return;
-		last = media.currentTime;
-		wpReportProgress(false);
-	});
-	media.addEventListener("pause", () => wpReportProgress(false));
-	media.addEventListener("ended", () => {
-		wpReportProgress(true);
-		if (WP.next) { const n = WP.next; WP.next = wpNextAfter(WP.t, n.path); WP.file = n; openWatchPlayer(WP.t, n); }
-		else wpClosePlayer();
-	});
-	media.addEventListener("loadedmetadata", () => {
-		if (resumeSec > 0 && resumeSec < (media.duration || Infinity)) media.currentTime = resumeSec;
-		wpReportProgress(false);
-	});
-	clearInterval(WP.timer);
-	WP.timer = setInterval(() => { if (WP.open && WP.file) wpReportProgress(false); }, 10000);
-}
-
-// wpActionBar keeps the app-level buttons over the player up to date: the
-// next episode when there is one, and Play in VLC always.
-function wpActionBar() {
-	const bar = document.getElementById("wpActions");
-	if (!bar) return;
-	const next = el("button", { id: "wpNext", class: "wp-act", type: "button", title: "Next episode",
-		onclick: () => { if (WP.next) { const n = WP.next; WP.next = wpNextAfter(WP.t, n.path); WP.file = n; openWatchPlayer(WP.t, n); } } },
-		"Next: " + (WP.next ? wpEpLabel(WP.next) : ""));
-	next.hidden = !WP.next;
-	const vlc = el("button", { id: "wpVLC", class: "wp-act", type: "button", title: "Play in VLC instead",
-		onclick: () => { const t = WP.t, f = WP.file; wpClosePlayer(); watchPlay(t.folder, f.path); } }, "VLC");
-	replace(bar, next, vlc);
-}
-
-function wpEpLabel(f) {
-	const m = f.name.match(/S(\d{1,2})E(\d{1,3})/i);
-	return m ? "S" + wPad(+m[1]) + "E" + wPad(+m[2]) : f.name.replace(/\.[^.]+$/, "");
-}
-
-function wpReportProgress(ended) {
-	const media = document.querySelector("#wpOverlay video, #wpOverlay hlsjs-video");
-	if (!media || !WP.file) return;
-	const dur = Math.round((media.duration || 0) * 1000);
-	const pos = Math.round(media.currentTime * 1000);
-	if (dur <= 0) return;
-	wpPos[WP.file.path] = ended ? 0 : pos;
-	wpPos[WP.file.path + ":dur"] = dur;
-	wpPos[WP.file.path + ":seen"] = ended;
-	api("/api/watch/progress", { path: WP.file.path, pos: ended ? dur : pos, dur }).catch(() => {});
-}
-
-// wpShowError puts the problem inside the player, with ways out; it never
-// closes the player or navigates away.
-function wpShowError(message) {
-	const stage = document.querySelector(".wp-stage");
-	if (!stage) return;
-	wpHideError();
-	const box = el("div", { class: "wp-error" },
-		el("p", {}, "Playback hit a problem: ", el("b", {}, message)),
-		el("div", { class: "wp-error-actions" },
-			el("button", { class: "wh-play", type: "button",
-				onclick: () => { wpHideError(); openWatchPlayer(WP.t, WP.file); } }, "Retry"),
-			el("button", { class: "wh-ghost", type: "button",
-				onclick: () => { const t = WP.t, f = WP.file; wpClosePlayer(); watchPlay(t.folder, f.path); } }, "Play in VLC")));
-	stage.appendChild(box);
-}
-
-function wpHideError() {
-	const old = document.querySelector(".wp-error");
-	if (old) old.remove();
-}
-
-// wpToggleFullscreen fullscreens the player container, so the custom action
-// bar and overlays stay visible.
-function wpToggleFullscreen() {
-	if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
-	const o = document.getElementById("wpOverlay");
-	if (o) o.requestFullscreen().catch((e) => toast("Fullscreen: " + e.message));
-}
-
-function wpClosePlayer() {
-	WP.open = false;
-	clearInterval(WP.timer);
-	const media = document.querySelector("#wpOverlay video, #wpOverlay hlsjs-video");
-	if (media) { wpReportProgress(false); media.pause(); media.removeAttribute("src"); media.load(); }
-	wpHideError();
-	const overlay = document.getElementById("wpOverlay");
-	if (overlay) { overlay.hidden = true; replace(overlay.querySelector(".wp-stage"), null); }
-	document.body.style.overflow = "";
-	if (WP.key) { const k = WP.key; WP.key = null; api("/api/watch/hls-stop", { key: k }).catch(() => {}); }
-	if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-	loadWatched();
-	if (W.detailFolder) openWatchDetail(W.detailFolder);
-}
-
-document.addEventListener("click", (ev) => {
-	if (ev.target.closest && ev.target.closest("#wpClose")) wpClosePlayer();
-});
-
-// keyboard: the skin handles the in-player keys; these are the app-level
-// ones (10-second skips, fullscreen, next episode, Esc)
-document.addEventListener("keydown", (ev) => {
-	if (!WP.open) return;
-	const media = document.querySelector("#wpOverlay video, #wpOverlay hlsjs-video");
-	if (!media) return;
-	switch (ev.key) {
-		case "Escape":
-			ev.preventDefault();
-			if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-			else wpClosePlayer();
-			break;
-		case "ArrowLeft": ev.preventDefault(); media.currentTime = Math.max(0, media.currentTime - 10); break;
-		case "ArrowRight": ev.preventDefault(); media.currentTime = media.currentTime + 10; break;
-		case "f": case "F": ev.preventDefault(); wpToggleFullscreen(); break;
-		case "n": case "N": ev.preventDefault(); if (WP.next) { const n = WP.next; WP.next = wpNextAfter(WP.t, n.path); WP.file = n; openWatchPlayer(WP.t, n); } break;
-	}
-});
-
-// how a file plays, as a badge on its row
-function wpBadge(f) {
-	if (!f || !f.disk || !f.play) return null;
-	const what = f.play === "direct" ? ["Direct", "wbadge direct"]
-		: f.play === "transcode" ? ["Transcoded", "wbadge trans"]
-		: ["VLC", "wbadge vlc"];
-	return el("span", { class: "wbadge " + what[1], title: what[0] === "Transcoded" ? "Converted while you watch" : what[0] }, what[0]);
 }

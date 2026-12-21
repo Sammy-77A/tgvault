@@ -1,22 +1,16 @@
 package web
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,7 +18,6 @@ import (
 	"time"
 
 	"github.com/Sammy-77A/tgvault/internal/backup"
-	"github.com/Sammy-77A/tgvault/internal/media"
 	"github.com/Sammy-77A/tgvault/internal/tgclient"
 )
 
@@ -291,31 +284,6 @@ func findWatchTitle(titles []backup.LibTitle, folder string) *backup.LibTitle {
 	return nil
 }
 
-// markPlayModes fills in how each local file of a title plays in the page.
-func markPlayModes(s *Server, t *backup.LibTitle) {
-	set := func(f *backup.LibFile) {
-		if f.Disk != "" {
-			f.Play = s.playMode(f.Disk)
-			v, a := media.ProbeVideo(f.Disk)
-			f.Codecs = strings.TrimSpace(v)
-			if a != "" {
-				if f.Codecs != "" {
-					f.Codecs += "+"
-				}
-				f.Codecs += a
-			}
-		}
-	}
-	for i := range t.Files {
-		set(&t.Files[i])
-	}
-	for si := range t.Seasons {
-		for ei := range t.Seasons[si].Episodes {
-			set(&t.Seasons[si].Episodes[ei])
-		}
-	}
-}
-
 // watchList answers with every library title, its watched state, what of it
 // is on this PC, what it would free when done, and the next episode to play.
 // Posters and ids come from what was learned before; titles not seen yet are
@@ -351,7 +319,6 @@ func (s *Server) watchList(w http.ResponseWriter, r *http.Request) {
 	var missing []backup.LibTitle
 	for i, t := range lib {
 		m := titleM{LibTitle: t}
-		markPlayModes(s, &m.LibTitle)
 		s.mb.mu.Lock()
 		known, ok := meta[s.metaKey(t)]
 		s.mb.mu.Unlock()
@@ -444,10 +411,7 @@ func (s *Server) watchList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{"titles": out, "pending": pending, "vlc": vlcPath() != "",
-		"ffmpeg": s.ffmpegPath() != "", "ffmpegBusy": s.st.Get("ffmpeg.dl") == "busy",
-		"ffmpegErr": s.st.Get("ffmpeg.dlerr"),
-		"encoder":   s.hwEncoder(),
-		"stats":     map[string]any{"hours": float64(s.eng.WatchedMinutes()) / 3600000, "finished": finished}})
+		"stats": map[string]any{"hours": float64(s.eng.WatchedMinutes()) / 3600000, "finished": finished}})
 }
 
 // bingeQueue lists the local unwatched episodes that come after one, in
@@ -740,7 +704,6 @@ func (s *Server) watchTitle(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "that title isn't in the library")
 		return
 	}
-	markPlayModes(s, title)
 	out := map[string]any{"title": title}
 	c, cerr := s.mbTMDB()
 	if cerr != nil {
@@ -970,380 +933,4 @@ func (s *Server) watchForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
-}
-
-// ---- playing in the page ----
-
-// ffmpegPath finds ffmpeg: the PATH first, then tools/ffmpeg.exe in the data
-// dir (the place the Watched tab's download action puts it). "" when absent.
-func (s *Server) ffmpegPath() string {
-	if s.ffmpegOverride != "" {
-		return s.ffmpegOverride
-	}
-	if p, err := exec.LookPath("ffmpeg"); err == nil {
-		return p
-	}
-	p := filepath.Join(s.eng.DataDir(), "tools", "ffmpeg.exe")
-	if _, err := os.Stat(p); err == nil {
-		return p
-	}
-	return ""
-}
-
-// fileStamp changes when the file changes, so codec caches re-probe.
-func fileStamp(p string) string {
-	st, err := os.Stat(p)
-	if err != nil {
-		return "?"
-	}
-	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().Unix())
-}
-
-// codecMode is how a codec combination plays: directly, or through the
-// transcoder (which copies the video when only the audio needs converting).
-func codecMode(v, a string) string {
-	switch {
-	case v == "" && a == "":
-		return "vlc" // an unknown container; VLC reads everything
-	case media.IsVideoCodecPlayable(v) && (a == "" || media.IsAudioCodecPlayable(a)):
-		return "direct"
-	default:
-		return "transcode"
-	}
-}
-
-// playMode decides how a file plays in the page, remembering the codecs so
-// the headers are read once per version of the file.
-func (s *Server) playMode(disk string) string {
-	if s.ffmpegPath() == "" {
-		return "vlc"
-	}
-	key := "mb.codec:" + disk
-	stamp := fileStamp(disk)
-	if v := s.st.Get(key); v != "" {
-		parts := strings.SplitN(v, "|", 3)
-		if len(parts) == 3 && parts[2] == stamp {
-			return codecMode(parts[0], parts[1])
-		}
-	}
-	v, a := media.ProbeVideo(disk)
-	_ = s.st.Set(key, fmt.Sprintf("%s|%s|%s", v, a, stamp))
-	return codecMode(v, a)
-}
-
-// ffprobePath finds ffprobe next to ffmpeg (the builds ship both).
-func (s *Server) ffprobePath() string {
-	if s.ffprobeOverride != "" {
-		return s.ffprobeOverride
-	}
-	if p, err := exec.LookPath("ffprobe"); err == nil {
-		return p
-	}
-	p := filepath.Join(s.eng.DataDir(), "tools", "ffprobe.exe")
-	if _, err := os.Stat(p); err == nil {
-		return p
-	}
-	return ""
-}
-
-// playDuration reads a file's true running time with ffprobe, in seconds
-// (0 when neither ffprobe nor ffmpeg could say).
-func (s *Server) playDuration(disk string) float64 {
-	key := "mb.dur:" + disk
-	stamp := fileStamp(disk)
-	if v := s.st.Get(key); v != "" {
-		parts := strings.SplitN(v, "|", 2)
-		if len(parts) == 2 && parts[1] == stamp {
-			sec, _ := strconv.ParseFloat(parts[0], 64)
-			return sec
-		}
-	}
-	sec := 0.0
-	if ff := s.ffprobePath(); ff != "" {
-		cmd := exec.Command(ff, "-v", "error", "-show_entries", "format=duration",
-			"-of", "csv=p=0", disk)
-		hideConsole(cmd)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			sec, _ = strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
-		}
-	}
-	if sec == 0 {
-		// ffprobe wasn't there: read ffmpeg's own answer
-		cmd := exec.Command(s.ffmpegPath(), "-i", disk)
-		hideConsole(cmd)
-		out, err := cmd.CombinedOutput()
-		if err == nil || strings.Contains(string(out), "Duration:") {
-			m := regexp.MustCompile(`Duration: (\d+):(\d+):([\d.]+)`).FindStringSubmatch(string(out))
-			if m != nil {
-				var h, mn int
-				var f float64
-				fmt.Sscanf(m[1], "%d", &h)
-				fmt.Sscanf(m[2], "%d", &mn)
-				fmt.Sscanf(m[3], "%f", &f)
-				sec = float64(h*3600+mn*60) + f
-			}
-		}
-	}
-	_ = s.st.Set(key, fmt.Sprintf("%f|%s", sec, stamp))
-	return sec
-}
-
-// watchPlayURL answers with the link the page's player opens: the file
-// itself when the browser can decode it, the transcoder when it can't.
-func (s *Server) watchPlayURL(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Path     string  `json:"path"`
-		SS       float64 `json:"ss,omitempty"`
-		Pipeline string  `json:"pipeline,omitempty"` // "direct" or "hls", the page's choice
-	}
-	if err := readJSON(r, &body); err != nil || body.Path == "" {
-		fail(w, 400, "bad request")
-		return
-	}
-	titles, err := s.eng.WatchTitles()
-	if err != nil {
-		fail(w, 500, tgclient.Friendly(err))
-		return
-	}
-	var disk string
-	for _, t := range titles {
-		for _, f := range append(orderedEpisodes(t), t.Files...) {
-			if f.Path == body.Path {
-				disk = f.Disk
-			}
-		}
-	}
-	if disk == "" {
-		fail(w, 404, "that episode isn't on this PC")
-		return
-	}
-	mode := s.playMode(disk)
-	if mode == "vlc" {
-		fail(w, 400, "this file plays in VLC only (transcoding needs ffmpeg)")
-		return
-	}
-	if body.Pipeline == "" {
-		body.Pipeline = "direct"
-	}
-	if body.Pipeline == "direct" && mode == "transcode" {
-		// the page asked for direct play of a file that needs converting
-		body.Pipeline = "hls"
-	}
-	video, audio := media.ProbeVideo(disk)
-	codecs := strings.TrimSpace(video)
-	if audio != "" {
-		if codecs != "" {
-			codecs += "+"
-		}
-		codecs += audio
-	}
-	key := s.plays.addLocal(disk)
-	name := path.Base(disk)
-	link := "/play/" + key + "/" + url.PathEscape(name)
-	if body.Pipeline == "hls" {
-		link = "/api/watch/hls/" + key + "/index.m3u8"
-	}
-	writeJSON(w, map[string]any{"url": link, "pipeline": body.Pipeline, "mode": mode,
-		"codecs": codecs, "duration": s.playDuration(disk)})
-}
-
-// watchStream serves a file the browser can't decode as it is converted:
-// the video is copied when only the audio needs converting, and re-encoded
-// to H.264 when the video itself can't be played. Playback starts at ss;
-// seeking asks for a new stream from the new spot. The conversion ends when
-// the page stops listening.
-func (s *Server) watchStream(w http.ResponseWriter, r *http.Request) {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || !net.ParseIP(host).IsLoopback() {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	key := r.URL.Query().Get("key")
-	k, ok := s.plays.get(key)
-	if !ok || k.local == "" {
-		http.Error(w, "this link has expired", http.StatusNotFound)
-		return
-	}
-	// seeking replaces the conversion: stop the previous one for this link
-	// so processes don't pile up (the request context below does the rest
-	// when the page stops listening)
-	if prev, loaded := s.transcodes.Load(key); loaded {
-		if kill, ok := prev.(func()); ok && kill != nil {
-			kill()
-		}
-	}
-	v, a := media.ProbeVideo(k.local)
-	ff := s.ffmpegPath()
-	if ff == "" {
-		http.Error(w, "transcoding needs ffmpeg", http.StatusServiceUnavailable)
-		return
-	}
-	args := []string{"-v", "error"}
-	if qstart := r.URL.Query().Get("start"); qstart != "" && qstart != "0" {
-		args = append(args, "-ss", qstart)
-	}
-	args = append(args, "-i", k.local, "-map", "0:v:0")
-	if a != "" {
-		args = append(args, "-map", "0:a:0")
-	} else {
-		args = append(args, "-an")
-	}
-	if media.IsVideoCodecPlayable(v) {
-		args = append(args, "-c:v", "copy")
-	} else {
-		// pix_fmt yuv420p: sources are often 10-bit (x265), and browsers
-		// can't decode High10 H.264 - they would show a black picture
-		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-			"-pix_fmt", "yuv420p")
-	}
-	if a != "" && !media.IsAudioCodecPlayable(a) {
-		args = append(args, "-c:a", "aac", "-b:a", "160k")
-	} else if a != "" {
-		args = append(args, "-c:a", "copy")
-	}
-	args = append(args, "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-		"-f", "mp4", "pipe:1")
-	cmd := exec.CommandContext(r.Context(), ff, args...)
-	hideConsole(cmd)
-	stop := func() { _ = cmd.Process.Kill() }
-	s.transcodes.Store(key, stop)
-	defer s.transcodes.Delete(key)
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		http.Error(w, tgclient.Friendly(err), 500)
-		return
-	}
-	if err := cmd.Start(); err != nil {
-		http.Error(w, tgclient.Friendly(err), 500)
-		return
-	}
-	defer func() {
-		_ = cmd.Wait()
-	}()
-	h := w.Header()
-	h.Set("Content-Type", "video/mp4")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, pipe)
-}
-
-// watchProgress remembers where the page's player left off (milliseconds).
-func (s *Server) watchProgress(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Path string `json:"path"`
-		Pos  int64  `json:"pos"`
-		Dur  int64  `json:"dur"`
-	}
-	if err := readJSON(r, &body); err != nil || body.Path == "" {
-		fail(w, 400, "bad request")
-		return
-	}
-	if !s.eng.WatchInLibrary(body.Path) {
-		fail(w, 400, "that isn't in the library")
-		return
-	}
-	if err := s.eng.WatchProgress(body.Path, body.Pos, body.Dur); err != nil {
-		fail(w, 400, tgclient.Friendly(err))
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true})
-}
-
-// watchFFmpeg downloads the public ffmpeg build into the data dir's tools
-// folder, once, so files the browser can't decode play in the page. The
-// download runs in the background; the list answer says when it's done.
-func (s *Server) watchFFmpeg(w http.ResponseWriter, r *http.Request) {
-	if s.ffmpegPath() != "" {
-		writeJSON(w, map[string]any{"ready": true})
-		return
-	}
-	if s.st.Get("ffmpeg.dl") == "busy" {
-		writeJSON(w, map[string]any{"started": true})
-		return
-	}
-	_ = s.st.Set("ffmpeg.dl", "busy")
-	_ = s.st.Delete("ffmpeg.dlerr")
-	dir := s.eng.DataDir()
-	go func() {
-		defer func() { _ = s.st.Delete("ffmpeg.dl") }()
-		if err := downloadFFmpeg(dir); err != nil {
-			_ = s.st.Set("ffmpeg.dlerr", tgclient.Friendly(err))
-		}
-	}()
-	writeJSON(w, map[string]any{"started": true})
-}
-
-// ffmpegZip is the public build the Watched tab downloads (an essentials
-// build; tgvault doesn't bundle or redistribute ffmpeg).
-const ffmpegZip = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-
-func downloadFFmpeg(dir string) error {
-	req, err := http.NewRequest(http.MethodGet, ffmpegZip, nil)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 30 * time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the ffmpeg download answered %d", resp.StatusCode)
-	}
-	tmp, err := os.CreateTemp(dir, "ffmpeg-*.zip")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	z, err := zip.OpenReader(tmpPath)
-	if err != nil {
-		return err
-	}
-	defer z.Close()
-	// both tools ship in the build; ffprobe answers the true duration
-	if err := os.MkdirAll(filepath.Join(dir, "tools"), 0o700); err != nil {
-		return err
-	}
-	for _, want := range []string{"ffmpeg.exe", "ffprobe.exe"} {
-		var exe *zip.File
-		for _, f := range z.File {
-			if strings.HasSuffix(f.Name, "/bin/"+want) {
-				exe = f
-				break
-			}
-		}
-		if exe == nil {
-			return errors.New("the ffmpeg download had no " + want)
-		}
-		src, err := exe.Open()
-		if err != nil {
-			return err
-		}
-		dst, err := os.Create(filepath.Join(dir, "tools", want))
-		if err != nil {
-			src.Close()
-			return err
-		}
-		_, err = io.Copy(dst, src)
-		dst.Close()
-		src.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

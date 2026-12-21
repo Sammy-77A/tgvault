@@ -9,8 +9,6 @@
 <link rel="stylesheet" href="mb.css">
 <script src="app.js" defer></script>
 <script src="watch.js" defer></script>
-<script type="module" src="vendor/videojs/video.js"></script>
-<script type="module" src="vendor/videojs/media/hlsjs-video.js"></script>
 <script src="mb.js" defer></script>
 </head>
 <body>
@@ -184,13 +182,6 @@
         <div id="watchRows"></div>
       </div>
       <div class="watch-detail" id="watchDetail" hidden></div>
-      <div class="wp-overlay" id="wpOverlay" hidden>
-        <button id="wpClose" class="wp-close" type="button" aria-label="Close player">✕</button>
-        <div class="wp-actions" id="wpActions">
-          <button id="wpVLC" class="wp-act" type="button" title="Play in VLC instead">VLC</button>
-        </div>
-        <div class="wp-stage"></div>
-      </div>
     </div>
     <div data-panel="movies" hidden>
       <div class="card" id="moviesReqCard" hidden>
