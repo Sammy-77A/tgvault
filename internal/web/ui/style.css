@@ -478,9 +478,13 @@ body.viewing > .jump.page { display: none; }
 .wd-close:hover { border-color: var(--wmuted); }
 .wd-body { padding: 0 2rem 2rem; }
 .wd-season { margin: 1.4rem 0 0; }
-.wd-season-head { display: flex; align-items: center; gap: .6rem; padding: .5rem 0; border-bottom: 1px solid #20272494; }
+.wd-season-head { display: flex; align-items: center; gap: .6rem; padding: .5rem 0; border-bottom: 1px solid #20272494; cursor: pointer; user-select: none; }
 .wd-season-head h3 { margin: 0; font-size: 1rem; }
 .wd-season-head .spacer { flex: 1; }
+.wd-chev { color: #7ba88f; transition: transform .16s; font-size: .9rem; }
+.wd-season.folded .wd-chev { transform: rotate(-90deg); }
+.wd-scount { color: #8a9a90; font-size: .78rem; }
+.wd-season.folded .wd-eps { display: none; }
 .wd-mini { background: transparent; color: var(--wmuted); border: 1px solid var(--wline); border-radius: 7px;
   padding: .28rem .6rem; font: inherit; font-size: .8rem; cursor: pointer; }
 .wd-mini:hover { color: var(--wtext); border-color: var(--wmuted); }

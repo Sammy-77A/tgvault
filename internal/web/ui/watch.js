@@ -13,6 +13,7 @@ const W = {
 	filter: "all",
 	sort: "added",
 	cloud: false,
+	fold: {}, // seasonKey -> 1 folded / 0 open, only when it differs from the default
 	detailFolder: null,
 	detail: null,
 	detailCache: {}, // folder -> the /api/watch/title answer
@@ -146,7 +147,7 @@ function renderWatch() {
 function watchSavePrefs() {
 	try {
 		localStorage.setItem("tgvault.watch", JSON.stringify({
-			filter: W.filter, sort: W.sort, cloud: W.cloud, q: W.q, y: window.scrollY,
+			filter: W.filter, sort: W.sort, cloud: W.cloud, q: W.q, y: window.scrollY, fold: W.fold,
 		}));
 	} catch { /* private mode etc. */ }
 }
@@ -197,6 +198,7 @@ function buildWatchTop() {
 		if (saved.sort) { W.sort = saved.sort; sort.value = saved.sort; }
 		if (saved.cloud) { W.cloud = saved.cloud; cloud.querySelector("input").checked = true; }
 		if (saved.q) { W.q = saved.q; search.value = saved.q; }
+		if (saved.fold) W.fold = saved.fold;
 	} catch { /* ignore */ }
 	replace(top, search, filter, sort, cloud, surprise, count);
 }
@@ -426,7 +428,7 @@ function renderWatchDetail() {
 			t.localSize ? el("button", { class: "wh-ghost", type: "button", onclick: () => watchDeleteFlow(t) },
 				t.state === "done" ? "Delete from this PC" : "Mark done & free") : null),
 		el("div", { class: "wd-body", id: "wdBody" },
-			t.kind === "movie" ? watchMovieFiles(t) : seasons.map((sn) => watchSeasonBlock(t, sn)),
+			t.kind === "movie" ? watchMovieFiles(t) : seasons.map((sn) => watchSeasonBlock(t, sn, watchDefaultOpenSeason(seasons))),
 			el("div", { class: "wd-fix", id: "wdFix" }))));
 }
 
@@ -438,21 +440,44 @@ function watchMovieFiles(t) {
 		t.files.map((f) => watchEpRow(t, null, { n: 0, name: f.name, f })));
 }
 
-function watchSeasonBlock(t, sn) {
-	return el("div", { class: "wd-season" },
-		el("div", { class: "wd-season-head" },
+// the season a viewer is most likely heading for opens by default: the one with
+// an episode in progress, otherwise the first with anything unwatched
+function watchDefaultOpenSeason(seasons) {
+	for (const sn of seasons) if (sn.eps.some((e) => e.f && !e.f.watched && e.f.pos > 5000)) return sn.number;
+	for (const sn of seasons) if (sn.eps.some((e) => e.f && !e.f.watched)) return sn.number;
+	return null;
+}
+
+function watchSeasonBlock(t, sn, openDefault) {
+	const key = `${t.norm || t.folder}:s${sn.number}`;
+	const seen = sn.eps.filter((e) => e.f && e.f.watched).length;
+	const defOpen = sn.number === openDefault;
+	const open = W.fold[key] === 1 ? false : W.fold[key] === 0 ? true : defOpen;
+	const toggle = () => {
+		const now = !open;
+		if (now === defOpen) delete W.fold[key]; // back to the natural default, drop the pin
+		else W.fold[key] = now ? 0 : 1;
+		watchSavePrefs();
+		renderWatchDetail();
+	};
+	return el("div", { class: "wd-season" + (open ? "" : " folded") },
+		el("div", { class: "wd-season-head", onclick: toggle,
+			title: open ? "Hide episodes" : "Show episodes" },
+			el("span", { class: "wd-chev" }, "▸"),
 			el("h3", {}, sn.name || `Season ${sn.number}`),
+			sn.eps.length ? el("span", { class: "wd-scount" }, `${seen}/${sn.eps.length} watched`) : null,
 			sn.eps.some((e) => e.f && e.f.watched)
 				? el("button", { class: "wd-mini", type: "button",
-					onclick: () => watchSeasonSeen(t, sn.number, false) }, "Mark season unwatched")
+					onclick: (ev) => { ev.stopPropagation(); watchSeasonSeen(t, sn.number, false); } }, "Mark season unwatched")
 				: el("button", { class: "wd-mini", type: "button",
-					onclick: () => watchSeasonSeen(t, sn.number, true) }, "Mark season watched"),
+					onclick: (ev) => { ev.stopPropagation(); watchSeasonSeen(t, sn.number, true); } }, "Mark season watched"),
 			el("span", { class: "spacer" }),
 			el("button", { class: "wd-mini danger", type: "button",
-				onclick: () => watchDeleteFlow(t, sn.number) }, "Delete season")),
-		sn.eps.length
-			? sn.eps.map((e) => watchEpRow(t, sn.number, e))
-			: el("p", { class: "wd-empty" }, "No episodes of this season are in the library."));
+				onclick: (ev) => { ev.stopPropagation(); watchDeleteFlow(t, sn.number); } }, "Delete season")),
+		el("div", { class: "wd-eps" },
+			sn.eps.length
+				? sn.eps.map((e) => watchEpRow(t, sn.number, e))
+				: el("p", { class: "wd-empty" }, "No episodes of this season are in the library.")));
 }
 
 function watchEpRow(t, sn, e) {
