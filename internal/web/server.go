@@ -110,7 +110,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-src https://www.youtube-nocookie.com")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
 	if r.URL.Path == "/api/ping" {
@@ -259,6 +259,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/watch/stream", s.watchStream)
 	s.mux.HandleFunc("POST /api/watch/progress", s.watchProgress)
 	s.mux.HandleFunc("POST /api/watch/ffmpeg", s.watchFFmpeg)
+	s.mux.HandleFunc("GET /api/watch/hls/", s.watchHLS)
+	s.mux.HandleFunc("POST /api/watch/hls-stop", s.watchHLSStop)
 	s.mux.HandleFunc("GET /sub/", s.sub)
 	s.mux.HandleFunc("GET /api/media", s.media)
 	s.mux.HandleFunc("POST /api/media/key", s.mediaKey)

@@ -47,6 +47,7 @@ type LibFile struct {
 	Watched  bool     `json:"watched,omitempty"` // played to the end (the Watched tab)
 	Disk     string   `json:"disk,omitempty"`    // where the file is on this PC, "" when it isn't
 	Play     string   `json:"play,omitempty"`    // how it plays in the page: direct, transcode or vlc
+	Codecs   string   `json:"codecs,omitempty"`  // "H.264+AAC" style, for the page's own check
 	Subs     []LibSub `json:"subs,omitempty"`
 	Pos      int64    `json:"pos,omitempty"` // where playback left off, milliseconds
 	Dur      int64    `json:"dur,omitempty"`

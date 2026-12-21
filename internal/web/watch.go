@@ -296,6 +296,14 @@ func markPlayModes(s *Server, t *backup.LibTitle) {
 	set := func(f *backup.LibFile) {
 		if f.Disk != "" {
 			f.Play = s.playMode(f.Disk)
+			v, a := media.ProbeVideo(f.Disk)
+			f.Codecs = strings.TrimSpace(v)
+			if a != "" {
+				if f.Codecs != "" {
+					f.Codecs += "+"
+				}
+				f.Codecs += a
+			}
 		}
 	}
 	for i := range t.Files {
@@ -438,6 +446,7 @@ func (s *Server) watchList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"titles": out, "pending": pending, "vlc": vlcPath() != "",
 		"ffmpeg": s.ffmpegPath() != "", "ffmpegBusy": s.st.Get("ffmpeg.dl") == "busy",
 		"ffmpegErr": s.st.Get("ffmpeg.dlerr"),
+		"encoder":   s.hwEncoder(),
 		"stats":     map[string]any{"hours": float64(s.eng.WatchedMinutes()) / 3600000, "finished": finished}})
 }
 
@@ -1084,8 +1093,9 @@ func (s *Server) playDuration(disk string) float64 {
 // itself when the browser can decode it, the transcoder when it can't.
 func (s *Server) watchPlayURL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path string  `json:"path"`
-		SS   float64 `json:"ss,omitempty"`
+		Path     string  `json:"path"`
+		SS       float64 `json:"ss,omitempty"`
+		Pipeline string  `json:"pipeline,omitempty"` // "direct" or "hls", the page's choice
 	}
 	if err := readJSON(r, &body); err != nil || body.Path == "" {
 		fail(w, 400, "bad request")
@@ -1113,13 +1123,29 @@ func (s *Server) watchPlayURL(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "this file plays in VLC only (transcoding needs ffmpeg)")
 		return
 	}
+	if body.Pipeline == "" {
+		body.Pipeline = "direct"
+	}
+	if body.Pipeline == "direct" && mode == "transcode" {
+		// the page asked for direct play of a file that needs converting
+		body.Pipeline = "hls"
+	}
+	video, audio := media.ProbeVideo(disk)
+	codecs := strings.TrimSpace(video)
+	if audio != "" {
+		if codecs != "" {
+			codecs += "+"
+		}
+		codecs += audio
+	}
 	key := s.plays.addLocal(disk)
 	name := path.Base(disk)
-	link := "/api/watch/stream?key=" + key + "&start=" + strconv.FormatFloat(body.SS, 'f', 3, 64)
-	if mode == "direct" {
-		link = "/play/" + key + "/" + url.PathEscape(name)
+	link := "/play/" + key + "/" + url.PathEscape(name)
+	if body.Pipeline == "hls" {
+		link = "/api/watch/hls/" + key + "/index.m3u8"
 	}
-	writeJSON(w, map[string]any{"url": link, "mode": mode, "duration": s.playDuration(disk)})
+	writeJSON(w, map[string]any{"url": link, "pipeline": body.Pipeline, "mode": mode,
+		"codecs": codecs, "duration": s.playDuration(disk)})
 }
 
 // watchStream serves a file the browser can't decode as it is converted:

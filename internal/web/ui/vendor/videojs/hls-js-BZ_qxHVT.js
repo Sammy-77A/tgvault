@@ -1,0 +1,1 @@
+import{t as e}from"./custom-media-element-CeVA5Ri-.js";import{t}from"./safe-define-DXxmf7BV.js";import{t as n}from"./media-attach-mixin-BA1JRbCc.js";import{t as r}from"./adapter-gcB1hlm4.js";import{t as i}from"./mixin-DCvbNmQU.js";const a=i(n(e(`video`,r)));var o=class extends a{},s=class extends o{static{this.tagName=`mux-video`}};t(s);export{s as t};

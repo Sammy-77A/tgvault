@@ -1,0 +1,1 @@
+import{t as e}from"./custom-media-element-CeVA5Ri-.js";import{t}from"./safe-define-DXxmf7BV.js";import{t as n}from"./media-attach-mixin-BA1JRbCc.js";import{t as r}from"./mixin-Mx-Z8bOZ.js";import{t as i}from"./adapter-gcB1hlm4.js";const a=r(n(e(`audio`,class extends i{})));var o=class extends a{},s=class extends o{static{this.tagName=`mux-audio`}};t(s);export{s as t};
